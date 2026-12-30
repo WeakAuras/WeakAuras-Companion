@@ -29,12 +29,14 @@ import {
   updaterEventChannel,
 } from "../../src/libs/updater-event";
 import type { UpdaterEvent } from "../../src/libs/updater-event";
+import type { WagoRequest } from "../../src/libs/wago-request";
 
 import {
   buildUpdateAvailableNotificationOptions,
   buildUpdateDownloadUrl,
   downloadNowNotificationActionIndex,
 } from "./update-available-notification";
+import { sendWagoRequest } from "./wago-request";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -442,6 +444,11 @@ ipcMain.handle("checkUpdates", (_event, isBeta) => {
 
 ipcMain.handle("refreshWago", () => {
   mainWindow?.webContents.send("refreshWago");
+});
+
+// The channel name is wagoRequestChannel in src/libs/wago-request.ts
+ipcMain.handle("wagoRequest", (_event, request: WagoRequest) => {
+  return sendWagoRequest(request);
 });
 
 ipcMain.handle("getStore", (event, key) => {

@@ -112,7 +112,6 @@ export default defineConfig(({ command }) => {
           regedit: { type: "cjs" },
           sharp: { type: "cjs" },
           tga: { type: "cjs" },
-          got: { type: "esm" },
         },
       }),
       VueI18nPlugin({

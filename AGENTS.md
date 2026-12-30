@@ -117,8 +117,8 @@ Use `vpr test` if you want the npm script.
 
 - `vite-plugin-electron` builds `electron/main/index.ts` and
   `electron/preload/index.ts` as ESM (`.mjs`) into `dist-electron`
-- `vite-plugin-electron-renderer` exposes `archiver`, `regedit`, `sharp`,
-  `tga` and `got` to the renderer
+- `vite-plugin-electron-renderer` exposes `archiver`, `regedit`, `sharp` and
+  `tga` to the renderer
 - Vue, Vue DevTools, UnoCSS, Vue i18n (`i18n/**`) and web font download plugins
 - `hoistStatic` must stay off for Vue templates (see the comment in the config)
 - `define` exposes `__APP_VERSION__` and `__APP_LICENSE__` to the renderer
@@ -159,7 +159,10 @@ Use `vpr test` if you want the npm script.
 - IPC uses `ipcMain.handle` in `electron/main/index.ts` and
   `ipcRenderer.invoke` in the renderer. Handlers include `openDialog`,
   `minimize`, `close`, `installUpdates`, `autoStart`, `checkUpdates`,
-  `refreshWago`, `getStore`, `setStore`, `deleteStore` and `getLang`.
+  `refreshWago`, `wagoRequest`, `getStore`, `setStore`, `deleteStore` and
+  `getLang`.
+- `got` runs only in the main process because it needs Node.js timers. The
+  renderer sends Wago.io requests with `wagoRequest` from `src/libs/`.
 - `electron-store` is the single persistence layer. The main process owns the
   store. The renderer reaches it through the `getStore`, `setStore` and
   `deleteStore` IPC handlers.
