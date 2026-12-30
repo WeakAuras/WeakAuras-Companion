@@ -9,7 +9,7 @@ pub enum State {
     Checking
     Current
     Available { version: str }
-    Failed { reason: str }
+    Failed
 }
 
 /// Where a release can be downloaded. Only what reads as a version gets here.
@@ -42,9 +42,9 @@ pub fn check(have: str, beta: bool) -> State needs { companion.net.Http } {
     let r = companion.net.Request { url: RELEASES.clone(), max_bytes: 8_388_608 }
     r.headers.push(("User-Agent", "WeakAuras-Companion"))
     r.headers.push(("Accept", "application/vnd.github+json"))
-    let got = companion.net.Http.send(r) catch { companion.net.Unreachable { reason } => return .Failed { reason: reason.clone() } }
-    if got.status != 200 { return .Failed { reason: "GitHub answered ${got.status}" } }
-    let found = newest(got.body, beta) catch { std.json.Bad { .. } => return .Failed { reason: "GitHub's answer can't be read" } }
+    let got = companion.net.Http.send(r) catch { companion.net.Unreachable { .. } => return .Failed }
+    if got.status != 200 { return .Failed }
+    let found = newest(got.body, beta) catch { std.json.Bad { .. } => return .Failed }
     if found is .Some(version) && is_newer(version, have) { return .Available { version } }
     .Current
 }

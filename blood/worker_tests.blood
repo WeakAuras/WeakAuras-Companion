@@ -9,9 +9,9 @@ test "a GIF is named after its file, not its folder" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.tasks.PoolTasks, companion.net.Http.Canned([]) } {
         std.sys.Fs.make_dir_all("/pictures")?
         std.sys.Fs.write(path, GIF.to_vec())?
-        match move run(.ReadGif { path }) {
+        match move run(.ReadGif { path, turn: 1 }) {
             .GifRead { gif, .. } => assert gif.name == "cat.gif"
-            .GifFailed { what } => assert what == ""
+            .GifFailed { what, .. } => assert what == ""
             _ => assert false
         }
     }

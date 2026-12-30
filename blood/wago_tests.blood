@@ -30,13 +30,10 @@ priv fn slugs(auras: [companion.model.Aura]) -> str {
 priv const WA_ONE: str = "WeakAurasSaved = { displays = { a = { id = \"A\", url = \"https://wago.io/weak-aura/1\", version = 1 } } }"
 priv const PLATER_TWO: str = "PlaterDB = { profiles = { D = { script_data = { { Name = \"P\", url = \"https://wago.io/plater-aura/1\", version = 1 }, { Name = \"Q\", url = \"https://wago.io/plater-stale/1\", version = 1 } } } } }"
 
-test "keeps cached auras when saved variables have an unsupported root" {
+test "saved variables with an unsupported root end the sync" {
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([]) } {
         game("OtherAddon = {}", "PlaterDB = {}")?
-        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "cached-aura")]))
-        assert got.unreadable
-        assert got.retry_soon
-        assert slugs(got.auras) == "cached-aura"
+        assert (try sync(job([.WeakAuras], [cached(.WeakAuras, "cached-aura")]))).ok().is_none()
     }
 }
 
@@ -44,17 +41,16 @@ test "does not prune a failed add-on when a peer request succeeds" {
     let rules: Vec<companion.net.Rule> = [rule("weak-aura", 503, ""), rule("plater-aura", 200, "[${listing("plater-id", "plater-aura", 1)}]")]
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned(rules) } {
         game(WA_ONE, PLATER_TWO)?
-        let got = sync(job([.WeakAuras, .Plater], [cached(.WeakAuras, "weak-aura"), cached(.Plater, "plater-aura"), cached(.Plater, "plater-stale")]))
+        let got = sync(job([.WeakAuras, .Plater], [cached(.WeakAuras, "weak-aura"), cached(.Plater, "plater-aura"), cached(.Plater, "plater-stale")]))?
         assert slugs(got.auras) == "weak-aura+plater-aura"
         assert got.retry_soon
-        assert !got.unreadable
     }
 }
 
 test "a 404 means Wago has none of them" {
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("weak-aura", 404, "")]) } {
         game(WA_ONE, "PlaterDB = {}")?
-        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))
+        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))?
         assert got.auras.is_empty()
         assert !got.retry_soon
     }
@@ -63,7 +59,7 @@ test "a 404 means Wago has none of them" {
 test "keeps cached auras when a successful request returns invalid data" {
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("weak-aura", 200, "{\"error\":\"upstream unavailable\"}")]) } {
         game(WA_ONE, "PlaterDB = {}")?
-        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))
+        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))?
         assert slugs(got.auras) == "weak-aura"
         assert got.retry_soon
     }
@@ -73,7 +69,7 @@ test "downloads a newer version once" {
     let rules: Vec<companion.net.Rule> = [rule("encoded?id=wid", 200, "!WA:2!data"), rule("weak-aura", 200, "[${listing("wid", "weak-aura", 5)}]")]
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned(rules) } {
         game(WA_ONE, "PlaterDB = {}")?
-        let got = sync(job([.WeakAuras], []))
+        let got = sync(job([.WeakAuras], []))?
         assert got.auras.len() == 1
         assert got.auras[0].encoded == Option.Some("!WA:2!data")
         assert got.auras[0].wago_version == Option.Some(5)
@@ -87,7 +83,7 @@ test "downloads a newer version once" {
         let have = cached(.WeakAuras, "weak-aura")
         have.encoded = .Some("kept")
         have.wago_version = .Some(5)
-        let got = sync(job([.WeakAuras], [have]))
+        let got = sync(job([.WeakAuras], [have]))?
         assert got.auras[0].encoded == Option.Some("kept")
         assert !got.retry_soon
     }
@@ -96,7 +92,7 @@ test "downloads a newer version once" {
 test "a failed download is tried again later" {
     provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("encoded", 500, ""), rule("weak-aura", 200, "[${listing("wid", "weak-aura", 5)}]")]) } {
         game(WA_ONE, "PlaterDB = {}")?
-        let got = sync(job([.WeakAuras], []))
+        let got = sync(job([.WeakAuras], []))?
         assert got.retry_soon
         assert got.auras[0].encoded.is_none()
         assert got.auras[0].wago_version == Option.Some(1)
@@ -109,7 +105,7 @@ test "ignored and own auras are not downloaded" {
         game(sv, "PlaterDB = {}")?
         let j = job([.WeakAuras], [])
         j.skipped_author = "author"
-        let got = sync(move j)
+        let got = sync(move j)?
         assert slugs(got.auras) == "weak-aura+mine"
         assert got.auras[0].encoded.is_none() && got.auras[1].encoded.is_none()
     }
@@ -170,14 +166,19 @@ test "a download follows Wago's redirect to the latest version, and no other" {
 }
 
 test "more than 200 auras are asked about in parts" {
-    let slugs: Vec<str> = []
-    for i in 0..450 { slugs.push("s$i.") }
-    provide { companion.net.Http.Canned([rule("s0.", 200, "[${listing("a", "s0.", 1)}]"), rule("s200.", 200, "[${listing("b", "s200.", 1)}]"), rule("s400.", 200, "[${listing("c", "s400.", 1)}]")]) } {
-        let got: Vec<Listing> = ask(Identity { account: "BOB" }, slugs) ?? []
-        assert got.len() == 3 && got[2].id == "c"
+    let sv: str = "WeakAurasSaved = { displays = {"
+    for i in 0..450 { sv.push(" a$i = { id = \"$i\", url = \"https://wago.io/s$i-/1\", version = 1 },") }
+    sv.push(" } }")
+    let found: Vec<companion.net.Rule> = [rule("s0-", 200, "[${listing("a", "s0-", 1)}]"), rule("s200-", 200, "[${listing("b", "s200-", 1)}]"), rule("s400-", 200, "[${listing("c", "s400-", 1)}]")]
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned(found) } {
+        game(sv, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], []))?
+        assert slugs(got.auras) == "s0-+s200-+s400-"
     }
     // One part failing must not make its auras look deleted.
-    provide { companion.net.Http.Canned([rule("s0.", 200, "[]"), rule("s200.", 500, "")]) } {
-        assert ask(Identity { account: "BOB" }, slugs).is_none()
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("s0-", 200, "[]"), rule("s200-", 500, ""), rule("s400-", 200, "[]")]) } {
+        game(sv, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], []))?
+        assert got.auras.len() == 450 && got.retry_soon
     }
 }

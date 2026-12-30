@@ -82,13 +82,13 @@ pub struct Job {
     pub skipped_author: str = ""
 }
 
+/// A saved variables file is missing, half-written or not the addon's.
+pub struct Unreadable {}
+
 pub struct Outcome {
     pub auras: Vec<companion.model.Aura>
     /// The names of the auras whose update was downloaded just now.
     pub fresh: Vec<str> = []
-    /// A saved variables file is missing, half-written or not the addon's. The auras are then the
-    /// ones passed in.
-    pub unreadable: bool = false
     /// Something failed that may work soon, so ask again in 30 minutes instead of 60.
     pub retry_soon: bool = false
 }
@@ -139,23 +139,17 @@ priv fn apply(mut a: companion.model.Aura, l: Listing) -> bool {
     a.encoded.is_none() || latest > (before ?? latest - 1)
 }
 
-/// Asks Wago about every slug of one addon. `.None` means the answer can't be used, but one that
-/// comes later may be. When one part of the answer is missing the rest isn't used either, as its
-/// auras would seem to be gone.
-priv fn ask(who: Identity, slugs: [str]) -> Option<Vec<Listing>> needs { companion.net.Http } {
-    let out: Vec<Listing> = []
-    let at: u64 = 0
-    while at < slugs.len() {
-        let end: u64 = std.num.min(at + MAX_IDS, slugs.len())
-        out.append_move(move ask_some(who, slugs[at..end].to_vec()) ?? return .None)
-        at = end
-    }
-    .Some(out)
+/// Some auras of one addon to ask Wago about, no more than [[MAX_IDS]].
+priv struct Batch {
+    who: Identity
+    addon: companion.model.Addon
+    slugs: Vec<str>
 }
 
-priv fn ask_some(who: Identity, slugs: Vec<str>) -> Option<Vec<Listing>> needs { companion.net.Http } {
-    let r = request(who, "$API/check/")
-    r.json = .Some("{\"ids\":${std.json.encode(slugs)}}")
+/// What Wago has of a batch. `.None` means the answer can't be used, but one that comes later may be.
+priv fn ask(b: Batch) -> Option<Vec<Listing>> needs { companion.net.Http } {
+    let r = request(b.who, "$API/check/")
+    r.json = .Some("{\"ids\":${std.json.encode(b.slugs)}}")
     let got = (try companion.net.Http.send(r)).ok() ?? return .None
     if got.status == 404 { return .Some([]) }
     if got.status != 200 { return .None }
@@ -178,7 +172,7 @@ priv struct Download {
 /// version in it. The key goes along, so only redirects to the same endpoint are followed.
 priv fn download(w: Wanted) -> Download needs { companion.net.Http } {
     let endpoint: str = "$API/raw/encoded?"
-    let url: str = "${endpoint}id=${url_part(w.id)}"
+    let url: str = "${endpoint}id=${companion.net.url_part(w.id)}"
     let got = companion.net.Response { status: 302, body: [], location: url }
     let hops: u64 = 0
     while got.status == 302 && hops < 4 && got.location.starts_with(endpoint) {
@@ -190,13 +184,6 @@ priv fn download(w: Wanted) -> Download needs { companion.net.Http } {
     if got.status != 200 { return Download { again: got.status != 404 && got.status != 401 } }
     let body: str = std.text.from_utf8(got.body) catch { std.Malformed { .. } => return Download {} }
     Download { text: if body.is_empty() { .None } else { .Some(body) } }
-}
-
-/// Percent-encodes everything but letters, digits, `-`, `_`, `.` and `~`.
-pub fn url_part(s: str) -> str {
-    let out: str = ""
-    std.enc.push_percent(mut out, s, .Component)
-    out
 }
 
 /// Reads the saved variables of every installed addon. `.None` when one can't be trusted.
@@ -212,46 +199,62 @@ priv fn read_all(job: Job) -> Option<Vec<companion.model.Found>> needs { std.sys
 }
 
 /// One full comparison. It changes nothing on disk.
-pub fn sync(move job: Job) -> Outcome needs { std.sys.Fs, companion.net.Http, std.tasks.Tasks } {
+pub fn sync(move job: Job) -> Outcome needs { std.sys.Fs, companion.net.Http, std.tasks.Tasks } fails { Unreadable } {
     let auras: Vec<companion.model.Aura> = std.mem.take(mut job.auras)
-    let .Some(found) = read_all(job) else { return Outcome { auras, unreadable: true, retry_soon: true } }
+    let .Some(found) = read_all(job) else { fail Unreadable {} }
     merge(mut auras, found)
     let who: Identity = Identity { account: job.account.clone(), api_key: job.api_key.clone() }
-    let retry_soon: bool = false
-    let wanted: Vec<Wanted> = []
-    // The place in `wanted`, by slug.
-    let place: Map<str, u64> = Map.new()
+    let batches: Vec<Batch> = []
     for addon in job.addons {
         let slugs: Vec<str> = []
         for a in auras { if a.addon == addon && !a.is_by(job.skipped_author) { slugs.push(a.slug.clone()) } }
-        if slugs.is_empty() { continue }
-        let .Some(listings) = ask(who, slugs) else {
-            retry_soon = true
+        let at: u64 = 0
+        while at < slugs.len() {
+            let end: u64 = std.num.min(at + MAX_IDS, slugs.len())
+            batches.push(Batch { who: who.clone(), addon, slugs: slugs[at..end].to_vec() })
+            at = end
+        }
+    }
+    let listings: Vec<Listing> = []
+    // When one part of an addon's answer is missing, the auras in it would seem to be gone.
+    let unknown: Vec<companion.model.Addon> = []
+    let answers: Vec<Option<Vec<Listing>>> = std.tasks.par_map_dynamic(batches, 1, ask)
+    let n: u64 = 0
+    for answer in move answers {
+        match move answer {
+            .Some(part) => listings.append_move(move part)
+            .None => unknown.push(batches[n].addon)
+        }
+        n += 1
+    }
+    let retry_soon: bool = !unknown.is_empty()
+    // Wago may answer with the slug or with the id that was asked for.
+    let by_key: Map<str, u64> = Map.new()
+    for i in 0..listings.len() {
+        by_key.insert(listings[i].id.clone(), i)
+        by_key.insert(listings[i].slug.clone(), i)
+    }
+
+    let wanted: Vec<Wanted> = []
+    // The place in `wanted`, by slug.
+    let place: Map<str, u64> = Map.new()
+    let kept: Vec<companion.model.Aura> = []
+    for a in move auras {
+        if unknown.contains(a.addon) || a.is_by(job.skipped_author) {
+            kept.push(a)
             continue
         }
-        // Wago may answer with the slug or with the id that was asked for.
-        let by_key: Map<str, u64> = Map.new()
-        for i in 0..listings.len() {
-            by_key.insert(listings[i].id.clone(), i)
-            by_key.insert(listings[i].slug.clone(), i)
+        // Wago no longer has it: deleted, private or never there.
+        let .Some(i) = by_key.lookup(a.slug) else { continue }
+        // Until now the author may have been unknown, so it is looked at again.
+        if apply(mut a, listings[i]) && !a.is_by(job.skipped_author) {
+            place.insert(a.slug.clone(), wanted.len())
+            wanted.push(Wanted { who: who.clone(), id: a.wago_id.clone() })
         }
-        let kept: Vec<companion.model.Aura> = []
-        for a in move auras {
-            if a.addon != addon || a.is_by(job.skipped_author) {
-                kept.push(a)
-                continue
-            }
-            // Wago no longer has it: deleted, private or never there.
-            let .Some(i) = by_key.lookup(a.slug) else { continue }
-            // Until now the author may have been unknown, so it is looked at again.
-            if apply(mut a, listings[i]) && !a.is_by(job.skipped_author) {
-                place.insert(a.slug.clone(), wanted.len())
-                wanted.push(Wanted { who: who.clone(), id: a.wago_id.clone() })
-            }
-            kept.push(a)
-        }
-        auras = kept
+        kept.push(a)
     }
+    auras = kept
+
     let got: Vec<Download> = std.tasks.par_map_dynamic(wanted, 1, download)
     let fresh: Vec<str> = []
     for i in 0..auras.len() {
@@ -279,7 +282,7 @@ pub fn push_slug(link: str) -> Option<str> {
 /// Fetches an aura that was sent from the website.
 pub fn push(who: Identity, slug: str) -> Vec<companion.model.Aura> needs { companion.net.Http } fails { companion.net.Unreachable } {
     let out: Vec<companion.model.Aura> = []
-    let got = companion.net.Http.send(request(who, "$API/check/?ids=${url_part(slug)}"))?
+    let got = companion.net.Http.send(request(who, "$API/check/?ids=${companion.net.url_part(slug)}"))?
     if got.status != 200 { fail companion.net.Unreachable { reason: "Wago answered ${got.status}" } }
     let listings = parse_listings(got.body) catch { std.json.Bad { .. } => fail companion.net.Unreachable { reason: "Wago's answer is not a list" } }
     for l in listings {
@@ -289,7 +292,9 @@ pub fn push(who: Identity, slug: str) -> Vec<companion.model.Aura> needs { compa
             _ => continue
         }
         let text: str = download(Wanted { who: who.clone(), id: l.id.clone() }).text ?? continue
-        out.push(companion.model.Aura { addon, slug: l.slug.clone(), name: l.name.clone(), author: l.username.clone(), wago_id: l.id.clone(), wago_version: l.version, wago_semver: l.semver.clone(), changelog: l.changelog.clone(), encoded: .Some(text) })
+        let a = companion.model.Aura { addon, slug: l.slug.clone(), encoded: .Some(text) }
+        let _ = apply(mut a, l)
+        out.push(a)
     }
     out
 }

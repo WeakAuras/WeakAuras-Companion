@@ -6,7 +6,7 @@ priv fn game() -> Vec<companion.worker.Game> {
 }
 
 priv fn ready() -> State {
-    let s: State = start(State { home: "/home", native: true }, .Some(companion.settings.Settings { wow_path: "/wow", version: "_retail_", notify: true }), .None)
+    let s: State = start(State { home: "/home", native: true }, .Some(companion.settings.Settings { wow_path: "/wow", version: "_retail_", notify: true }), .None, .None)
     s.jobs = []
     update(mut s, .Worker { done: .Scanned { root: "/wow", games: game() } })
     s
@@ -37,16 +37,37 @@ priv fn written(s: State) -> str {
 }
 
 test "a first start uses the game's own folder" {
-    let s: State = start(State { home: "/home" }, .None, .Some("D:\\World of Warcraft"))
+    let s: State = start(State { home: "/home" }, .None, .None, .Some("D:\\World of Warcraft"))
     assert s.settings.wow_path == "D:/World of Warcraft"
     assert s.jobs[0] is .SaveSettings { .. }
     assert s.jobs[1] is .Scan { .. }
 }
 
+test "the Electron app's settings are taken over once" {
+    let old = companion.settings.Settings { wago_username: "me" }
+    let s: State = start(State { home: "/home" }, .None, .Some(old.clone()), .None)
+    assert s.settings == old && s.user_draft == "me"
+    assert s.jobs[0] is .SaveSettings { .. }
+    let mine = companion.settings.Settings { wago_username: "new" }
+    assert start(State { home: "/home" }, .Some(mine.clone()), .Some(old), .None).settings == mine
+}
+
+test "settings are saved once per change, and only then" {
+    let s: State = ready()
+    s.jobs = []
+    update(mut s, .PickVersion { at: 0 })
+    let saves: u64 = 0
+    for j in s.jobs { if j is .SaveSettings { .. } { saves += 1 } }
+    assert saves == 1
+    s.jobs = []
+    update(mut s, .SaveUser)
+    assert s.jobs.is_empty()
+}
+
 test "starting minimised needs a tray icon" {
     let saved: companion.settings.Settings = companion.settings.Settings { start_minimized: true }
-    assert !start(State { native: true }, .Some(saved.clone()), .None).visible
-    assert start(State { native: false }, .Some(saved.clone()), .None).visible
+    assert !start(State { native: true }, .Some(saved.clone()), .None, .None).visible
+    assert start(State { native: false }, .Some(saved.clone()), .None, .None).visible
 }
 
 test "the selection moves to things that exist, then a sync starts" {
@@ -89,8 +110,8 @@ test "a sync that could not read the files changes nothing" {
     let s: State = ready()
     s.cache.put(companion.settings.Shelf { version: "_retail_", account: "BOB", auras: [aura("kept", "them")], updated_ms: 5 })
     s.jobs = []
-    let outcome = companion.wago.Outcome { auras: [], unreadable: true, retry_soon: true }
-    update(mut s, .Worker { done: .Synced { version: "_retail_", account: "BOB", outcome } })
+    update(mut s, .Worker { done: .SyncFailed })
+    assert !s.syncing && s.next_sync_ns == 30 * MINUTE
     assert s.cache.shelves[0].auras.len() == 1
     assert written(s) == "nothing"
 }
@@ -156,9 +177,9 @@ test "an update is announced once and checked again in two hours" {
 test "a finished animation replaces the earlier try" {
     let s: State = ready()
     let made: companion.model.Aura = companion.model.Aura { addon: .WeakAuras, slug: "StopMotion cat", encoded: .Some("1") }
-    update(mut s, .Worker { done: .GifMade { path: "/a", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made.clone() } })
+    update(mut s, .Worker { done: .GifMade { turn: 0, path: "/a", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made.clone() } })
     made.encoded = .Some("2")
-    update(mut s, .Worker { done: .GifMade { path: "/b", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made } })
+    update(mut s, .Worker { done: .GifMade { turn: 0, path: "/b", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made } })
     assert s.stash.len() == 1
     assert s.stash[0].encoded == Option.Some("2")
 }
@@ -189,6 +210,10 @@ test "a GIF is found, picked and read" {
     assert s.jobs[2] is .FetchGif { hit, .. } && hit.slug == "a"
     assert s.jobs[3] is .ShareGif { hit, .. } && hit.slug == "a"
 
-    update(mut s, .Worker { done: .GifRead { gif: companion.stopmotion.Gif { name: "A.gif", w: 10, h: 10, frames: 2 }, data: [1], coalesce: true } })
+    assert s.movie_turn == 1
+    // What comes of an earlier GIF is ignored.
+    update(mut s, .Worker { done: .GifFailed { turn: 0, what: "late" } })
+    assert s.movie.busy && s.movie.error == ""
+    update(mut s, .Worker { done: .GifRead { turn: 1, gif: companion.stopmotion.Gif { name: "A.gif", w: 10, h: 10, frames: 2 }, data: [1], coalesce: true } })
     assert s.movie.choices.coalesce && !s.movie.busy
 }

@@ -25,23 +25,18 @@ void wac_wake(void) {
     uint64_t host = atomic_load(&g_host);
     if (host) (void)blood_ui_post_event(host, 0x4002u, 0, 0, 0);
 }
-uint32_t wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len) {
+void wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len) {
     (void)purpose, (void)folder, (void)start, (void)start_len;
-    return 0;
 }
-uint32_t wac_open(uint32_t folder, const uint8_t *target, size_t target_len) {
+void wac_open(uint32_t folder, const uint8_t *target, size_t target_len) {
     (void)folder, (void)target, (void)target_len;
-    return 0;
 }
 void wac_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len) {
     (void)title, (void)title_len, (void)body, (void)body_len;
 }
 uint32_t wac_autostart_get(void) { return 0; }
-uint32_t wac_autostart_set(uint32_t on) {
-    (void)on;
-    return 0;
-}
-uint32_t wac_register_links(void) { return 0; }
+void wac_autostart_set(uint32_t on) { (void)on; }
+void wac_register_links(void) {}
 uint32_t wac_find_wow(uint8_t *out, size_t cap) {
     (void)out, (void)cap;
     return 0;

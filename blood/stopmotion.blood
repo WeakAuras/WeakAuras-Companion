@@ -163,8 +163,7 @@ pub fn sheet(data: [u8], g: Gif, c: Choices) -> image.Image fails { Unusable } {
         let top: u64 = placed / to.cols * to.frame_h
         let run: u64 = to.frame_w * 4
         for y in 0..to.frame_h {
-            let at: u64 = ((top + y) * to.w + left) * 4
-            for k in 0..run { out[at + k] = pixels[y * run + k] }
+            out.copy_from_slice(((top + y) * to.w + left) * 4, pixels, y * run, run)
         }
         placed += 1
     }
@@ -200,6 +199,34 @@ pub fn file_name(g: Gif, to: Grid) -> str {
     let dot: u64 = g.name.rfind(".") ?? g.name.len()
     let stem: str = if dot == 0 { g.name.clone() } else { g.name[..dot].clone() }
     "$stem.x${to.rows}y${to.cols}f${to.frames}w${to.frame_w}h${to.frame_h}W${to.w}H${to.h}.tga"
+}
+
+/// The name of an animation in WoW's menu, or `.None` for a file the Companion didn't make.
+///
+/// It undoes [[file_name]]. Files from the Electron app can have ` GIF` after the name.
+pub fn animation_title(file: str) -> Option<str> {
+    let from: u64 = 0
+    loop {
+        let dot: u64 = file.find_from(".x", from) ?? return .None
+        if is_grid_suffix(file, dot + 1) {
+            let end: u64 = if dot >= 4 && file[..dot].ends_with(" GIF") { dot - 4 } else { dot }
+            return .Some(file[..end].clone())
+        }
+        from = dot + 1
+    }
+}
+
+priv fn is_grid_suffix(file: str, from: u64) -> bool {
+    let i: u64 = from
+    let marks: str = "xyfwhWH"
+    for m in 0..marks.len() {
+        if i >= file.len() || file.byte(i) != marks.byte(m) { return false }
+        i += 1
+        let digits: u64 = i
+        while i < file.len() && std.text.is_ascii_digit(file.byte(i)) { i += 1 }
+        if i == digits { return false }
+    }
+    file[i..] == ".tga"
 }
 
 /// Escapes text for AceSerializer, which reserves `^`, `~` and whitespace.
@@ -265,7 +292,7 @@ pub struct Made {
 /// Converts the GIF and saves the texture in the Companion's addon.
 pub fn make(root: str, version: str, data: [u8], g: Gif, c: Choices) -> Made needs { std.sys.Fs, std.sys.Random } fails { Unusable, std.sys.IoError, companion.addon.NoAddonsFolder } {
     let picture: image.Image = sheet(data, g, c)?
-    let dir: str = std.path.join(companion.addon.folder(root, version)?, "animations")
+    let dir: str = std.path.join(companion.addon.folder(root, version)?, companion.addon.ANIMATIONS)
     std.sys.Fs.make_dir_all(dir)?
     let name: str = file_name(g, grid(g, c))
     let path: str = std.path.join(dir, name)

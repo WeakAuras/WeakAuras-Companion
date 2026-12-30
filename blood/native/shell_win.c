@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -42,7 +43,7 @@ typedef struct {
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static Event g_events[QUEUE_CAP];
 static uint32_t g_count;
-static uint64_t g_host;
+static _Atomic uint64_t g_host;
 static HWND g_shell;
 static HANDLE g_ready;
 static wchar_t g_title[64];
@@ -74,9 +75,7 @@ static char *narrow(const wchar_t *text, uint32_t *len) {
 }
 
 void wac_wake(void) {
-    AcquireSRWLockShared(&g_lock);
-    uint64_t host = g_host;
-    ReleaseSRWLockShared(&g_lock);
+    uint64_t host = atomic_load(&g_host);
     if (host) (void)blood_ui_post_event(host, WAKE_EVENT, 0, 0, 0);
 }
 
@@ -286,16 +285,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, U
 }
 
 static HWND attached(void) {
-    AcquireSRWLockShared(&g_lock);
-    uint64_t host = g_host;
-    ReleaseSRWLockShared(&g_lock);
+    uint64_t host = atomic_load(&g_host);
     return host ? (HWND)blood_win_hwnd_for_host(host) : NULL;
 }
 
 void wac_attach(uint64_t host) {
-    AcquireSRWLockExclusive(&g_lock);
-    g_host = host;
-    ReleaseSRWLockExclusive(&g_lock);
+    atomic_store(&g_host, host);
     HWND hwnd = attached();
     if (!hwnd) return;
     (void)SetWindowSubclass(hwnd, window_proc, 1, 0);
@@ -343,9 +338,9 @@ static DWORD WINAPI pick_main(void *arg) {
     return 0;
 }
 
-uint32_t wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len) {
+void wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len) {
     // One dialog at a time.
-    if (InterlockedCompareExchange(&g_picking, 1, 0) != 0) return 0;
+    if (InterlockedCompareExchange(&g_picking, 1, 0) != 0) return;
     Pick *pick = calloc(1, sizeof *pick);
     if (pick) {
         *pick = (Pick){.purpose = purpose, .folder = folder, .owner = attached(), .start = widen(start, start_len)};
@@ -356,18 +351,17 @@ uint32_t wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_
         HANDLE thread = CreateThread(NULL, 0, pick_main, pick, 0, NULL);
         if (thread) {
             CloseHandle(thread);
-            return 1;
+            return;
         }
         free(pick->start);
         free(pick);
     }
     (void)InterlockedExchange(&g_picking, 0);
-    return 0;
 }
 
-uint32_t wac_open(uint32_t folder, const uint8_t *target, size_t target_len) {
+void wac_open(uint32_t folder, const uint8_t *target, size_t target_len) {
     wchar_t *wide = widen(target, target_len);
-    if (!wide) return 0;
+    if (!wide) return;
     bool ok = false;
     if (folder) {
         for (wchar_t *c = wide; *c; c++) {
@@ -379,9 +373,8 @@ uint32_t wac_open(uint32_t folder, const uint8_t *target, size_t target_len) {
     } else {
         ok = wcsncmp(wide, L"https://", 8) == 0;
     }
-    if (ok) ok = (INT_PTR)ShellExecuteW(NULL, folder ? L"explore" : L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
+    if (ok) (void)ShellExecuteW(NULL, folder ? L"explore" : L"open", wide, NULL, NULL, SW_SHOWNORMAL);
     free(wide);
-    return ok;
 }
 
 void wac_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len) {
@@ -411,26 +404,25 @@ uint32_t wac_autostart_get(void) {
     return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
 }
 
-uint32_t wac_autostart_set(uint32_t on) {
+static void set_text(const wchar_t *key, const wchar_t *name, const wchar_t *text) {
+    (void)RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof *text));
+}
+
+void wac_autostart_set(uint32_t on) {
+    wchar_t command[1100];
     if (!on) {
-        LSTATUS st = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
-        return st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND;
+        (void)RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+    } else if (command_line(command, ARRAYSIZE(command), L"")) {
+        set_text(RUN_KEY, RUN_VALUE, command);
     }
-    wchar_t command[1100];
-    if (!command_line(command, ARRAYSIZE(command), L"")) return 0;
-    return RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ, command, (DWORD)((wcslen(command) + 1) * sizeof *command)) == ERROR_SUCCESS;
 }
 
-static bool set_text(const wchar_t *key, const wchar_t *name, const wchar_t *text) {
-    return RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof *text)) == ERROR_SUCCESS;
-}
-
-uint32_t wac_register_links(void) {
+void wac_register_links(void) {
     wchar_t command[1100];
-    if (!command_line(command, ARRAYSIZE(command), L" \"%1\"")) return 0;
-    return set_text(L"Software\\Classes\\weakauras-companion", NULL, L"URL:weakauras-companion")
-        && set_text(L"Software\\Classes\\weakauras-companion", L"URL Protocol", L"")
-        && set_text(L"Software\\Classes\\weakauras-companion\\shell\\open\\command", NULL, command);
+    if (!command_line(command, ARRAYSIZE(command), L" \"%1\"")) return;
+    set_text(L"Software\\Classes\\weakauras-companion", NULL, L"URL:weakauras-companion");
+    set_text(L"Software\\Classes\\weakauras-companion", L"URL Protocol", L"");
+    set_text(L"Software\\Classes\\weakauras-companion\\shell\\open\\command", NULL, command);
 }
 
 uint32_t wac_find_wow(uint8_t *out, size_t cap) {

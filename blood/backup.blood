@@ -18,9 +18,8 @@ pub struct Failed { pub reason: str }
 
 /// `WeakAuras-_retail_#ACCOUNT-20240131235959.zip`, dated with the file's own local time.
 pub fn file_name(version: str, account: str, addon: companion.model.Addon, at: std.time.Timestamp) -> str needs { std.sys.Clock } {
-    let offset: i64 = std.sys.Clock.zone_offset(at) catch { std.sys.IoError { .. } => 0 }
-    let stamp: str = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at.ns + offset * 1_000_000_000 }), "%Y%m%d%H%M%S")
-    "${addon.title()}-$version#$account-$stamp.zip"
+    let made: std.time.DateTime = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+    "${addon.title()}-$version#$account-${std.time.format_civil(made, "%Y%m%d%H%M%S")}.zip"
 }
 
 /// True for a backup this app made of that account's file.

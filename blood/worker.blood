@@ -24,14 +24,15 @@ pub enum Job {
     Backup { root: str, dir: str, make_dir: bool, max_mb: u64, marks: Vec<companion.backup.Mark> }
     SaveSettings { home: str, settings: companion.settings.Settings }
     SaveCache { home: str, cache: companion.settings.Cache }
-    ReadGif { path: str }
-    MakeGif { root: str, version: str, data: Vec<u8>, gif: companion.stopmotion.Gif, choices: companion.stopmotion.Choices }
+    /// `turn` comes back with the answer, here and below, which tells a late one from the one that is
+    /// wanted.
+    ReadGif { path: str, turn: u64 }
+    MakeGif { turn: u64, root: str, version: str, data: Vec<u8>, gif: companion.stopmotion.Gif, choices: companion.stopmotion.Choices }
     Sync { job: companion.wago.Job }
     Push { who: companion.wago.Identity, slug: str }
     CheckUpdate { beta: bool }
-    /// `turn` comes back with the answer, which tells a late one from the one that is wanted.
     SearchGif { key: str, q: str, lang: str, page: u64, turn: u64 }
-    FetchGif { hit: companion.klipy.Hit }
+    FetchGif { hit: companion.klipy.Hit, turn: u64 }
     ShareGif { key: str, q: str, hit: companion.klipy.Hit }
 }
 
@@ -52,14 +53,15 @@ pub enum Done {
     Wrote
     BackedUp { marks: Vec<companion.backup.Mark>, errors: Vec<str> }
     /// `data` is kept, so another try with other settings needs no second read.
-    GifRead { gif: companion.stopmotion.Gif, data: Vec<u8>, coalesce: bool = false }
-    GifMade { path: str, w: u64, h: u64, preview: Vec<u8>, aura: companion.model.Aura }
+    GifRead { turn: u64, gif: companion.stopmotion.Gif, data: Vec<u8>, coalesce: bool = false }
+    GifMade { turn: u64, path: str, w: u64, h: u64, preview: Vec<u8>, aura: companion.model.Aura }
     Synced { version: str, account: str, outcome: companion.wago.Outcome }
+    SyncFailed
     Pushed { auras: Vec<companion.model.Aura> }
     Update { state: companion.updater.State }
     /// Something went wrong that the user should know about.
     Failed { what: str }
-    GifFailed { what: str }
+    GifFailed { turn: u64, what: str }
     Found { turn: u64, cards: Vec<companion.klipy.Card>, more: bool }
     SearchFailed { turn: u64, what: str }
 }
@@ -121,26 +123,26 @@ pub fn run(move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Ran
             companion.settings.save_cache(home, cache) catch { std.sys.IoError { path, .. } => return .Failed { what: "Could not save $path" } }
             .Wrote
         }
-        .ReadGif { path } => {
-            let data: Vec<u8> = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path, companion.stopmotion.MAX_BYTES) catch { std.sys.IoError { .. } => return .GifFailed { what: "Could not read $path" } })
+        .ReadGif { path, turn } => {
+            let data: Vec<u8> = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path, companion.stopmotion.MAX_BYTES) catch { std.sys.IoError { .. } => return .GifFailed { turn, what: "Could not read $path" } })
             // The path comes from the system, so on Windows it has backslashes.
-            let name: str = std.path.file_name_in(std.path.host_flavor(), path) catch { std.NotFound { .. } => return .GifFailed { what: "Could not read $path" } }
-            let gif = companion.stopmotion.inspect(name, data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() } }
-            .GifRead { gif, data }
+            let name: str = std.path.file_name_in(std.path.host_flavor(), path) catch { std.NotFound { .. } => return .GifFailed { turn, what: "Could not read $path" } }
+            let gif = companion.stopmotion.inspect(name, data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { turn, what: reason.clone() } }
+            .GifRead { turn, gif, data }
         }
-        .MakeGif { root, version, data, gif, choices } => {
+        .MakeGif { turn, root, version, data, gif, choices } => {
             let made = companion.stopmotion.make(root, version, data, gif, choices) catch {
-                companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() }
-                std.sys.IoError { path, .. } => return .GifFailed { what: "Could not write $path" }
-                companion.addon.NoAddonsFolder {} => return .GifFailed { what: "There is no AddOns folder in $root/$version" }
+                companion.stopmotion.Unusable { reason } => return .GifFailed { turn, what: reason.clone() }
+                std.sys.IoError { path, .. } => return .GifFailed { turn, what: "Could not write $path" }
+                companion.addon.NoAddonsFolder {} => return .GifFailed { turn, what: "There is no AddOns folder in $root/$version" }
             }
             let small: image.Image = preview(move made.sheet) catch { _ => image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] } }
-            .GifMade { path: made.path, w: small.w.to_u64(), h: small.h.to_u64(), preview: small.pixels, aura: made.aura }
+            .GifMade { turn, path: made.path, w: small.w.to_u64(), h: small.h.to_u64(), preview: small.pixels, aura: made.aura }
         }
         .Sync { job } => {
             let version: str = job.version.clone()
             let account: str = job.account.clone()
-            let outcome: companion.wago.Outcome = companion.wago.sync(move job)
+            let outcome: companion.wago.Outcome = companion.wago.sync(move job) catch { companion.wago.Unreadable {} => return .SyncFailed }
             .Synced { version, account, outcome }
         }
         .Push { who, slug } => {
@@ -157,10 +159,10 @@ pub fn run(move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Ran
             companion.klipy.share(key, q, hit)
             .Wrote
         }
-        .FetchGif { hit } => {
-            let data: Vec<u8> = companion.klipy.fetch(hit) catch { companion.net.Unreachable { reason } => return .GifFailed { what: reason.clone() } }
-            let gif = companion.stopmotion.inspect(companion.klipy.file_name(hit), data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() } }
-            .GifRead { gif, data, coalesce: true }
+        .FetchGif { hit, turn } => {
+            let data: Vec<u8> = companion.klipy.fetch(hit) catch { companion.net.Unreachable { reason } => return .GifFailed { turn, what: reason.clone() } }
+            let gif = companion.stopmotion.inspect(companion.klipy.file_name(hit), data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { turn, what: reason.clone() } }
+            .GifRead { turn, gif, data, coalesce: true }
         }
     }
 }

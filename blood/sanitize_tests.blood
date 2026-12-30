@@ -962,3 +962,10 @@ test "a very long changelog is cut" {
     for _ in 0..9000 { s.push("**********") }
     assert markdown(s).len() <= MAX_LEN
 }
+
+test "unclosed brackets stay, however many there are" {
+    let links: str = "${std.text.repeat("[", 65536)}\n[a](b)"
+    assert strip_links(links, false) == "${std.text.repeat("[", 65536)}\na"
+    let notes: str = "${std.text.repeat("[^", 32768)}\n[^1]b"
+    assert strip_footnotes(notes) == "${std.text.repeat("[^", 32768)}\nb"
+}

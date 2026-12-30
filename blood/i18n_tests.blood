@@ -22,3 +22,8 @@ test "relative times" {
     assert ago("de", 86_400_000 * 3) == "vor 3 Tagen"
     assert ago("en", -5) == "0 seconds ago"
 }
+
+test "every language with texts can be chosen" {
+    assert CHOICES.len() == companion.strings.LANGS.len()
+    for c in CHOICES { assert column(c.0) > 0 || c.0 == companion.strings.LANGS[0] }
+}

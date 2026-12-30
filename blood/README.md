@@ -63,7 +63,8 @@ Opening a GIF from disk always works.
 
 ## Not there yet
 
-- macOS and Linux have no tray icon, dialogs, drag and drop, notifications or
-  autostart (`native/shell_none.c`), and have not been built.
+- macOS and Linux have no tray icon, dialogs, drag and drop, notifications,
+  autostart or single instance, and links and folders don't open
+  (`native/shell_none.c`). Neither has been built.
 - A new Companion version is announced with a link, not installed.
 - There is no installer.

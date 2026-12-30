@@ -195,7 +195,7 @@ priv fn aura_row(s: companion.app.State, images: Images, r: companion.app.Row, i
                 v.stack("wago", ui.Box.fixed(20.0, 20.0)) { mut v =>
                     v.image("icon", ui.Size { w: 20.0, h: 20.0 }, images.wago)
                     let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-                    v.button_box("hit", "", .Fill, .Fill, hit, .Url { url: "https://wago.io/${companion.wago.url_part(r.slug)}" })
+                    v.button_box("hit", "", .Fill, .Fill, hit, .Url { url: "https://wago.io/${companion.net.url_part(r.slug)}" })
                     v.describe_label("Wago")
                 }
             } else { v.spacer("wago", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }) }
@@ -206,7 +206,7 @@ priv fn aura_row(s: companion.app.State, images: Images, r: companion.app.Row, i
             if kinds { cell(mut v, "kind", r.kind, .Fixed { pt: COL_KIND }, ui.FACE_REGULAR, MUTED) }
             if r.from_wago {
                 let author = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(TEXT), hover_color: .Some(ACCENT), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 6.0) })
-                v.button_box("author", r.author, .Fixed { pt: COL_AUTHOR }, .Fixed { pt: 30.0 }, author, .Url { url: "https://wago.io/p/${companion.wago.url_part(r.author)}" })
+                v.button_box("author", r.author, .Fixed { pt: COL_AUTHOR }, .Fixed { pt: 30.0 }, author, .Url { url: "https://wago.io/p/${companion.net.url_part(r.author)}" })
             } else { cell(mut v, "author", r.author, .Fixed { pt: COL_AUTHOR }, ui.FACE_REGULAR, TEXT) }
             cell(mut v, "version", if r.outdated && !r.have.is_empty() { "${r.have} → ${r.latest}" } else { r.latest }, .Fixed { pt: COL_VERSION }, ui.FACE_REGULAR, if r.outdated { TEXT } else { MUTED })
         }

@@ -8,8 +8,8 @@ const MAX_DEPTH: u64 = 200
 @derive(Eq)
 pub enum Key {
     Text(str)
+    /// Any other key, or none at all.
     Other
-    Positional
 }
 
 @derive(Eq)
@@ -32,8 +32,6 @@ pub fn Fields.new() -> Fields {
 priv fn peek(src: [u8], at: u64) -> u8 { if at < src.len() { src[at] } else { 0 } }
 
 priv fn is_name_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
-
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 /// The number of `=` in a long bracket opening at `at`, or `.None` when there is none.
 priv fn long_bracket(src: [u8], at: u64) -> Option<u64> {
@@ -86,7 +84,7 @@ pub fn skip_space(src: [u8], mut at: u64) fails { std.Malformed } {
 priv fn name(src: [u8], mut at: u64) -> str fails { std.Malformed } {
     let from: u64 = at
     if !is_name_start(peek(src, at)) { fail std.Malformed { at } }
-    while is_name_start(peek(src, at)) || is_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
+    while is_name_start(peek(src, at)) || std.text.is_ascii_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
     std.text.from_utf8_slice(src[from..at])?
 }
 
@@ -97,19 +95,18 @@ priv fn number(src: [u8], mut at: u64) -> f64 fails { std.Malformed } {
         let n: f64 = 0.0
         let digits: u64 = at
         loop {
-            let c: u8 = peek(src, at)
-            let d: u8 = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { break }
+            let d: u8 = std.enc.hex_nibble(peek(src, at)) ?? break
             n = n * 16.0 + d.to_f64()
             at += 1
         }
         if at == digits { fail std.Malformed { at: from } }
         return n
     }
-    while is_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
+    while std.text.is_ascii_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
     if peek(src, at) == 'e' || peek(src, at) == 'E' {
         at += 1
         if peek(src, at) == '+' || peek(src, at) == '-' { at += 1 }
-        while is_digit(peek(src, at)) { at += 1 }
+        while std.text.is_ascii_digit(peek(src, at)) { at += 1 }
     }
     let text: str = std.text.from_utf8_slice(src[from..at])?
     std.num.parse_f64(text) catch { _ => fail std.Malformed { at: from } }
@@ -134,10 +131,10 @@ priv fn quoted(src: [u8], mut at: u64, keep: bool) -> std.bytes.Bytes fails { st
         at += 1
         let c: u8 = peek(src, at)
         if at >= src.len() { fail std.Malformed { at: from } }
-        if is_digit(c) {
+        if std.text.is_ascii_digit(c) {
             let n: u64 = 0
             let digits: u64 = 0
-            while digits < 3 && is_digit(peek(src, at)) {
+            while digits < 3 && std.text.is_ascii_digit(peek(src, at)) {
                 n = n * 10 + (src[at] - '0').to_u64()
                 at += 1
                 digits += 1
@@ -202,7 +199,7 @@ pub fn next_field(src: [u8], mut at: u64, mut st: Fields) -> Option<Key> fails {
             return .Some(.Text(word))
         }
     }
-    .Some(.Positional)
+    .Some(.Other)
 }
 
 /// Moves past `{`, or answers false and stays put when the value is not a table.
@@ -246,7 +243,7 @@ priv fn term(src: [u8], mut at: u64, depth: u64, keep: bool) -> Scalar fails { s
         at += 1
         return v
     }
-    if is_digit(c) || (c == '.' && is_digit(peek(src, at + 1))) { return .Number(number(src, mut at)?) }
+    if std.text.is_ascii_digit(c) || (c == '.' && std.text.is_ascii_digit(peek(src, at + 1))) { return .Number(number(src, mut at)?) }
     match name(src, mut at)? {
         "true" => .Bool(true)
         "false" => .Bool(false)

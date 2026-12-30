@@ -58,6 +58,13 @@ pub fn config(r: Request) -> str {
     out
 }
 
+/// Percent-encodes everything but letters, digits, `-`, `_`, `.` and `~`.
+pub fn url_part(s: str) -> str {
+    let out: str = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
 /// Splits curl's output into the body, and the redirect and status written after it.
 pub fn split_status(move out: Vec<u8>) -> Response fails { Unreachable } {
     let n: u64 = out.len()
@@ -71,7 +78,7 @@ pub fn split_status(move out: Vec<u8>) -> Response fails { Unreachable } {
     let line: u64 = n - 4
     while line > 0 && out[line - 1] != '\n' { line -= 1 }
     if line == 0 { fail Unreachable { reason: "curl gave no status" } }
-    let location: str = std.text.from_utf8(out[line..n - 4].to_vec()) catch { std.Malformed { .. } => "" }
+    let location: str = std.text.from_utf8_slice(out[line..n - 4]) catch { std.Malformed { .. } => "" }
     out.truncate(line - 1)
     Response { status, body: out, location }
 }

@@ -58,7 +58,7 @@ test "a GIF becomes a texture, bottom row first, in the addon folder" {
         assert t[18..].to_vec() == [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255]
         assert m.aura.slug == "StopMotion cat.gif"
         assert (m.aura.encoded ?? "").starts_with("!WA:1!")
-        assert companion.addon.animation_title("cat.x2y1f2w2h1W2H2.tga") == Option.Some("cat")
+        assert animation_title("cat.x2y1f2w2h1W2H2.tga") == Option.Some("cat")
     }
 }
 

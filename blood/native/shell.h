@@ -45,18 +45,18 @@ uint32_t wac_next(uint8_t *out, size_t cap, uint32_t *len);
 void wac_wake(void);
 
 // Opens a dialog without waiting for it. The answer arrives as WAC_PICKED + purpose.
-uint32_t wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len);
+void wac_pick(uint32_t purpose, uint32_t folder, const uint8_t *start, size_t start_len);
 
 // Opens an https address, or a folder when `folder` is set.
-uint32_t wac_open(uint32_t folder, const uint8_t *target, size_t target_len);
+void wac_open(uint32_t folder, const uint8_t *target, size_t target_len);
 
 void wac_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len);
 
 uint32_t wac_autostart_get(void);
-uint32_t wac_autostart_set(uint32_t on);
+void wac_autostart_set(uint32_t on);
 
 // Makes this program the handler of weakauras-companion:// links for the current user.
-uint32_t wac_register_links(void);
+void wac_register_links(void);
 
 // The folder of the installed game. Returns the length written, 0 when there is none.
 uint32_t wac_find_wow(uint8_t *out, size_t cap);

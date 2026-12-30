@@ -99,7 +99,8 @@ priv fn strip_footnotes(s: str) -> str {
         let end: u64 = line_end(s, open)
         let close: Option<u64> = if open + 3 < end { find_either(s, open + 3, end, ']', ']') } else { .None }
         let .Some(c) = close else {
-            i = open + 1
+            // Nothing later on this line has an end either.
+            i = end
             continue
         }
         out.push(s[kept..open])
@@ -113,13 +114,7 @@ priv fn strip_footnotes(s: str) -> str {
 
 /// Drops a `[name]: url` definition on the last line, with up to two spaces before it.
 priv fn strip_last_reference(move s: str) -> str {
-    let line: u64 = 0
-    let i: u64 = 0
-    while (s.find_from("\n", i) ?? s.len()) < s.len() {
-        i = (s.find_from("\n", i) ?? s.len()) + 1
-        line = i
-    }
-    let open: u64 = s.find_from("[", line) ?? return s
+    let open: u64 = s.find_from("[", s.rfind("\n") ?? 0) ?? return s
     let _ = s.find_from("]: ", open + 1) ?? return s
     let from: u64 = open
     let n: u64 = 0
@@ -142,7 +137,8 @@ priv fn strip_links(s: str, images: bool) -> str {
         let text: u64 = open + opener.len()
         let hit: Option<(u64, u64)> = link_end(s, text, end)
         let .Some(r) = hit else {
-            i = open + 1
+            // Nothing later on this line is a link either.
+            i = end
             continue
         }
         out.push(s[kept..open])
@@ -272,12 +268,6 @@ priv fn strip_headings(s: str) -> str {
     out
 }
 
-priv fn matches_at(s: str, i: u64, p: u64, n: u64) -> bool {
-    if i + n > s.len() { return false }
-    for k in 0..n { if s.byte(i + k) != s.byte(p + k) { return false } }
-    true
-}
-
 /// The end of the emphasised text that starts at `from`, closed by the `n` markers at `p`.
 priv fn emphasis_end(s: str, p: u64, n: u64) -> Option<u64> {
     let from: u64 = p + n
@@ -285,8 +275,8 @@ priv fn emphasis_end(s: str, p: u64, n: u64) -> Option<u64> {
     let x: u64 = from + 1
     while x < s.len() && s.byte(x) >= 0x80 && s.byte(x) < 0xC0 { x += 1 }
     while x < s.len() {
-        if !is_space(s.byte(x)) && matches_at(s, x + 1, p, n) { return .Some(x + 1) }
-        if matches_at(s, x, p, n) { return .Some(x) }
+        if !is_space(s.byte(x)) && std.text.matches_at(s, x + 1, s[p..from]) { return .Some(x + 1) }
+        if std.text.matches_at(s, x, s[p..from]) { return .Some(x) }
         if s.byte(x) == '\n' { return .None }
         x += 1
     }
@@ -333,7 +323,7 @@ priv fn strip_code(s: str, fenced: bool) -> str {
         while n >= least && hit.is_none() {
             let x: u64 = if fenced { open + n } else { open + 2 }
             while x + n <= end && hit.is_none() {
-                if matches_at(s, x, open, n) { hit = .Some((n, x)) }
+                if std.text.matches_at(s, x, s[open..open + n]) { hit = .Some((n, x)) }
                 x += 1
             }
             n -= 1

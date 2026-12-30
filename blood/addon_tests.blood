@@ -52,10 +52,10 @@ test "text from Wago can't close its own Lua string" {
 }
 
 test "animation titles" {
-    assert animation_title("cat.x2y3f6w10h10W32H32.tga") == Option.Some("cat")
-    assert animation_title("a.x1 GIF.x2y3f6w10h10W32H32.tga") == Option.Some("a.x1")
-    assert animation_title("cat.x2y3f6w10h10W32.tga") == Option<str>.None
-    assert animation_title("cat.tga") == Option<str>.None
+    assert companion.stopmotion.animation_title("cat.x2y3f6w10h10W32H32.tga") == Option.Some("cat")
+    assert companion.stopmotion.animation_title("a.x1 GIF.x2y3f6w10h10W32H32.tga") == Option.Some("a.x1")
+    assert companion.stopmotion.animation_title("cat.x2y3f6w10h10W32.tga") == Option<str>.None
+    assert companion.stopmotion.animation_title("cat.tga") == Option<str>.None
 }
 
 test "writes every file into the existing AddOns folder" {

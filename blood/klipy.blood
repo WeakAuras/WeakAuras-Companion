@@ -93,8 +93,8 @@ priv fn locale(lang: str) -> str {
 
 /// The address of a page of results; what's trending when `q` is empty.
 pub fn page_url(key: str, q: str, lang: str, page: u64) -> str {
-    let what: str = if q.is_empty() { "trending?" } else { "search?q=${companion.wago.url_part(q)}&" }
-    "$API/${companion.wago.url_part(key)}/gifs/${what}page=$page&per_page=$PER_PAGE&locale=${locale(lang)}&content_filter=medium&format_filter=gif,jpg"
+    let what: str = if q.is_empty() { "trending?" } else { "search?q=${companion.net.url_part(q)}&" }
+    "$API/${companion.net.url_part(key)}/gifs/${what}page=$page&per_page=$PER_PAGE&locale=${locale(lang)}&content_filter=medium&format_filter=gif,jpg"
 }
 
 /// Failures never repeat the address, since the key is part of it.
@@ -130,7 +130,7 @@ pub fn fetch(hit: Hit) -> Vec<u8> needs { companion.net.Http } fails { companion
 
 /// Tells KLIPY a GIF was used, which its search ranking relies on. Nobody has to hear about a failure.
 pub fn share(key: str, q: str, hit: Hit) needs { companion.net.Http } {
-    let r = companion.net.Request { url: "$API/${companion.wago.url_part(key)}/gifs/share/${companion.wago.url_part(hit.slug)}", json: .Some("{\"q\":${std.json.encode(q)}}"), timeout_s: 10 }
+    let r = companion.net.Request { url: "$API/${companion.net.url_part(key)}/gifs/share/${companion.net.url_part(hit.slug)}", json: .Some("{\"q\":${std.json.encode(q)}}"), timeout_s: 10 }
     let _ = try companion.net.Http.send(r)
 }
 

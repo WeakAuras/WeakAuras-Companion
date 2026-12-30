@@ -24,6 +24,6 @@ test "pre-releases need the beta channel" {
 }
 
 test "a refusal or a broken answer is a failure" {
-    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 403 }]) } { assert check("1.0.0", false) is .Failed { .. } }
-    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 200, body: "<html>" }]) } { assert check("1.0.0", false) is .Failed { .. } }
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 403 }]) } { assert check("1.0.0", false) is .Failed }
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 200, body: "<html>" }]) } { assert check("1.0.0", false) is .Failed }
 }

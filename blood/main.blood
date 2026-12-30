@@ -35,7 +35,7 @@ priv fn carry_out(mut r: ui.app.Runner<Only, companion.app.Msg>, mut s: Shown) n
             .Folder { path } => companion.shell.open_folder(path)
             .Notify { title, body } => companion.shell.Sys.notify(title, body)
             .Autostart { on } => {
-                let _ = companion.shell.Sys.autostart_set(if on { 1 } else { 0 })
+                companion.shell.Sys.autostart_set(if on { 1 } else { 0 })
                 // What the system says now is what the checkbox shows.
                 s.app.autostart = companion.shell.Sys.autostart_get() == 1
             }
@@ -55,15 +55,16 @@ priv fn begin(link: str) -> companion.app.State needs { std.sys.Env, std.sys.Fs,
     let home: str = companion.settings.home() ?? ""
     let state = companion.app.State { home: home.clone(), native, portable, cache: companion.settings.load_cache(home), klipy_key: companion.klipy.key() }
     let saved: Option<companion.settings.Settings> = companion.settings.load(home)
+    let imported: Option<companion.settings.Settings> = .None
     let found: Option<str> = .None
     if !portable {
         // Settings of the Electron version are read once and left as they are.
-        if saved.is_none() && companion.settings.app_data() is .Some(dir) { saved = companion.settings.import(dir) }
+        if saved.is_none() && companion.settings.app_data() is .Some(dir) { imported = companion.settings.import(dir) }
         found = companion.shell.find_wow()
-        let _ = companion.shell.Sys.register_links()
+        companion.shell.Sys.register_links()
         state.autostart = companion.shell.Sys.autostart_get() == 1
     }
-    let s = companion.app.start(move state, move saved, found)
+    let s = companion.app.start(move state, move saved, move imported, found)
     if !link.is_empty() { companion.app.update(mut s, .Desktop { event: .Link { url: link.clone() } }) }
     s
 }
@@ -98,7 +99,7 @@ priv fn run() -> u8 needs { ui.WindowHost, companion.shell.Sys, companion.net.Ht
             sh.window_with(Only {}, "WeakAuras Companion", ui.app.WindowSpec { kind, capacity: 4096 })
             sh.on_close(.CloseWindow)
             sh.on_quit(.CloseWindow)
-            if s.app.next_sync_ns > 0 { sh.at("sync", s.app.next_sync_ns, .SyncDue) }
+            if s.app.next_sync_ns > 0 { sh.at("sync", s.app.next_sync_ns, .Refresh) }
             if s.app.next_update_ns > 0 { sh.at("update", s.app.next_update_ns, .UpdateDue) }
             // Keeps "5 minutes ago" true. Without the shim nothing wakes the loop for finished work.
             if s.app.native { sh.every("clock", std.time.seconds(30), .Tick) } else { sh.every("poll", std.time.millis(200), .Tick) }

@@ -3,6 +3,9 @@ namespace companion.addon
 
 const FOLDER: str = "WeakAurasCompanion"
 
+/// The folder in it that holds the textures of [[companion.stopmotion]].
+pub const ANIMATIONS: str = "animations"
+
 const TOC_FILES: [str; 5] = [
     "WeakAurasCompanion.toc",
     "WeakAurasCompanion-Vanilla.toc",
@@ -44,8 +47,7 @@ pub fn quote(text: str) -> str {
     let body: str = "$text]"
     let level: u64 = 1
     loop {
-        let bars: str = ""
-        for _ in 0..level { bars.push("=") }
+        let bars: str = std.text.repeat("=", level)
         if !body.contains("]$bars]") {
             // Lua drops a newline right after the opening bracket.
             let lead: str = if text.starts_with("\n") || text.starts_with("\r") { "\n" } else { "" }
@@ -74,34 +76,6 @@ priv fn push_aura(mut out: std.bytes.Bytes, a: companion.model.Aura, source: str
     out.push_str("      },\n")
 }
 
-/// The name of an animation in WoW's menu, or `.None` for a file the Companion didn't make.
-///
-/// Files are called `<name>[ GIF].x<rows>y<cols>f<frames>w<w>h<h>W<w>H<h>.tga`.
-pub fn animation_title(file: str) -> Option<str> {
-    let from: u64 = 0
-    loop {
-        let dot: u64 = file.find_from(".x", from) ?? return .None
-        if is_grid_suffix(file, dot + 1) {
-            let end: u64 = if dot >= 4 && file[..dot].ends_with(" GIF") { dot - 4 } else { dot }
-            return .Some(file[..end].clone())
-        }
-        from = dot + 1
-    }
-}
-
-priv fn is_grid_suffix(file: str, from: u64) -> bool {
-    let i: u64 = from
-    let marks: str = "xyfwhWH"
-    for m in 0..marks.len() {
-        if i >= file.len() || file.byte(i) != marks.byte(m) { return false }
-        i += 1
-        let digits: u64 = i
-        while i < file.len() && std.text.is_ascii_digit(file.byte(i)) { i += 1 }
-        if i == digits { return false }
-    }
-    file[i..] == ".tga"
-}
-
 /// The Lua table with every update, grouped by addon.
 pub fn data_lua(addons: [companion.model.Addon], auras: [companion.model.Aura], stash: [companion.model.Aura], animations: [str]) -> Vec<u8> {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -115,7 +89,7 @@ pub fn data_lua(addons: [companion.model.Addon], auras: [companion.model.Aura], 
         if addon == .WeakAuras {
             out.push_str("    stopmotionFiles = {\n")
             for file in animations {
-                if animation_title(file) is .Some(title) { out.push_str("      [ ${quote(file)} ] = ${quote(title)},\n") }
+                if companion.stopmotion.animation_title(file) is .Some(title) { out.push_str("      [ ${quote(file)} ] = ${quote(title)},\n") }
             }
             out.push_str("    },\n")
         }
@@ -146,7 +120,7 @@ pub fn folder(root: str, version: str) -> str needs { std.sys.Fs } fails { std.s
 
 /// Replaces a file in one step, so WoW never reads half of one. A file that is right already stays.
 priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if (try std.sys.Fs.read(path)).ok() is .Some(old) && old == bytes.to_vec() { return }
+    if (try std.sys.Fs.read(path)).ok() is .Some(old) && std.slice.eq(old, bytes) { return }
     std.sys.Fs.write_atomic(path, bytes)?
 }
 
@@ -154,7 +128,7 @@ priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError
 pub fn write(root: str, version: str, addons: [companion.model.Addon], auras: [companion.model.Aura], stash: [companion.model.Aura]) needs { std.sys.Fs } fails { std.sys.IoError, NoAddonsFolder } {
     let dir: str = folder(root, version)?
     let animations: Vec<str> = []
-    let shots: str = std.path.join(dir, "animations")
+    let shots: str = std.path.join(dir, ANIMATIONS)
     if std.sys.Fs.exists(shots)? { for e in std.sys.Fs.list(shots)? { animations.push(e.name.clone()) } }
     let manifest: str = toc(companion.wow.interface_versions(root, version), addons)
     put(std.path.join(dir, "data.lua"), data_lua(addons, auras, stash, animations))?

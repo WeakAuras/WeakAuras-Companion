@@ -133,6 +133,8 @@ pub struct State {
     pub key_draft: str = ""
     pub backup_draft: str = ""
     pub movie: Movie = Movie {}
+    /// Counts the GIFs taken up, so that what is made of an earlier one doesn't show up later.
+    pub movie_turn: u64 = 0
     /// KLIPY's app key. Without one there is no search.
     pub klipy_key: str = ""
     pub picker: Picker = Picker {}
@@ -159,7 +161,6 @@ pub enum Msg {
     PickBackupSize { at: u64 }
     SortBy { column: companion.sort.Column }
     Refresh
-    SyncDue
     UpdateDue
     Tick
     WowDraft { text: str }
@@ -317,10 +318,18 @@ priv fn begin_sync(mut s: State) {
     }
 }
 
+priv fn end_sync(mut s: State, retry_soon: bool) {
+    s.syncing = false
+    s.next_sync_ns = s.now_ns + (if retry_soon { 30 } else { 60 }) * MINUTE
+    if s.sync_again {
+        s.sync_again = false
+        begin_sync(mut s)
+    }
+}
+
 /// Keeps the selection on things that exist: a version, an account and an installed addon.
 priv fn settle(mut s: State) {
     if !s.valid() { return }
-    let before: str = "${s.settings.version}/${s.settings.account()}"
     if s.game().is_none() { s.settings.version = s.games[0].name.clone() }
     let names: Vec<str> = []
     let addons: Vec<companion.model.Addon> = []
@@ -332,7 +341,6 @@ priv fn settle(mut s: State) {
         if names.is_empty() { let _ = s.settings.accounts.remove(s.settings.version) } else { s.settings.accounts.insert(s.settings.version.clone(), names[0].clone()) }
     }
     if !addons.is_empty() && !addons.contains(s.addon) { s.addon = addons[0] }
-    if "${s.settings.version}/${s.settings.account()}" != before { save_settings(mut s) }
 }
 
 priv fn set_wow(mut s: State, path: str) {
@@ -340,7 +348,6 @@ priv fn set_wow(mut s: State, path: str) {
     s.wow_draft = path.trim()
     s.games = []
     s.scanned = false
-    save_settings(mut s)
     s.relist()
     rescan(mut s)
 }
@@ -349,16 +356,21 @@ priv fn set_backup(mut s: State, path: str) {
     let to: str = path.replace("\\", "/").trim()
     s.settings.backup_path = if to == companion.settings.default_backup_dir(s.home).replace("\\", "/") { "" } else { to }
     s.backup_draft = show_path(s.backup_dir())
-    save_settings(mut s)
 }
 
 /// Windows users expect backslashes.
 pub fn show_path(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
 
+/// Drops the current GIF. With `busy` another one is on its way.
+priv fn new_movie(mut s: State, busy: bool) {
+    s.movie = Movie { busy }
+    s.movie_turn += 1
+}
+
 priv fn read_gif(mut s: State, path: str) {
-    s.movie = Movie { busy: true }
+    new_movie(mut s, true)
     s.page = .StopMotion
-    s.jobs.push(.ReadGif { path: path.clone() })
+    s.jobs.push(.ReadGif { path: path.clone(), turn: s.movie_turn })
 }
 
 priv fn search(mut s: State, page: u64) {
@@ -375,15 +387,21 @@ priv fn raise(mut s: State) {
     s.asks.push(.Raise)
 }
 
-/// The state right after the start. `settings` is `.None` on the first run.
-pub fn start(move s: State, move saved: Option<companion.settings.Settings>, found_wow: Option<str>) -> State {
-    let first: bool = saved.is_none()
-    if move saved is .Some(given) { s.settings = given }
-    if s.settings.wow_path.is_empty() && found_wow is .Some(path) { s.settings.wow_path = path.replace("\\", "/") }
+/// Puts the settings into the text fields.
+priv fn fill_drafts(mut s: State) {
     s.wow_draft = show_path(s.settings.wow_path)
     s.user_draft = s.settings.wago_username.clone()
     s.key_draft = s.settings.wago_api_key.clone()
     s.backup_draft = show_path(s.backup_dir())
+}
+
+/// The state right after the start. Without `saved` settings this is the first run, which takes over
+/// the `imported` ones of the Electron version.
+pub fn start(move s: State, move saved: Option<companion.settings.Settings>, move imported: Option<companion.settings.Settings>, found_wow: Option<str>) -> State {
+    let first: bool = saved.is_none()
+    if move (if first { imported } else { saved }) is .Some(given) { s.settings = given }
+    if s.settings.wow_path.is_empty() && found_wow is .Some(path) { s.settings.wow_path = path.replace("\\", "/") }
+    fill_drafts(mut s)
     // Hidden only where the tray icon can bring it back.
     s.visible = !(s.settings.start_minimized && s.native)
     if first { save_settings(mut s) }
@@ -398,8 +416,8 @@ priv fn on_desktop(mut s: State, move e: companion.shell.Event) {
         .Open => raise(mut s)
         .Toggle => { if s.visible { s.visible = false } else { raise(mut s) } }
         .Hide => { s.visible = false }
-        .CheckApp => update(mut s, .UpdateDue)
-        .CheckAuras => update(mut s, .Refresh)
+        .CheckApp => step(mut s, .UpdateDue)
+        .CheckAuras => step(mut s, .Refresh)
         .Quit => { s.quit = true }
         .Link { url } => {
             let .Some(slug) = companion.wago.push_slug(url) else { return }
@@ -432,27 +450,24 @@ priv fn on_worker(mut s: State, move d: companion.worker.Done) {
             if !s.syncing { s.next_sync_ns = s.now_ns + 30 * MINUTE }
         }
         .Synced { version, account, outcome } => {
-            s.syncing = false
-            s.next_sync_ns = s.now_ns + (if outcome.retry_soon { 30 } else { 60 }) * MINUTE
-            if outcome.unreadable { s.notice = s.t("app.main.errorSavedvariable") } else if outcome.retry_soon { s.notice = s.t("app.main.errorWagoAnswer") }
-            if !outcome.unreadable {
-                let selected: bool = version == s.settings.version && account == s.settings.account()
-                let news: str = std.text.join(outcome.fresh, "\n")
-                s.cache.put(companion.settings.Shelf { version, account, auras: outcome.auras, updated_ms: s.now_ms })
-                save_cache(mut s)
-                if selected {
-                    s.relist()
-                    write_addon(mut s)
-                }
-                if s.settings.notify && !news.is_empty() && news != s.told_fresh {
-                    s.told_fresh = news.clone()
-                    s.asks.push(.Notify { title: "New update ready to install", body: news })
-                }
+            if outcome.retry_soon { s.notice = s.t("app.main.errorWagoAnswer") }
+            let selected: bool = version == s.settings.version && account == s.settings.account()
+            let news: str = std.text.join(outcome.fresh, "\n")
+            s.cache.put(companion.settings.Shelf { version, account, auras: outcome.auras, updated_ms: s.now_ms })
+            save_cache(mut s)
+            if selected {
+                s.relist()
+                write_addon(mut s)
             }
-            if s.sync_again {
-                s.sync_again = false
-                begin_sync(mut s)
+            if s.settings.notify && !news.is_empty() && news != s.told_fresh {
+                s.told_fresh = news.clone()
+                s.asks.push(.Notify { title: "New update ready to install", body: news })
             }
+            end_sync(mut s, outcome.retry_soon)
+        }
+        .SyncFailed => {
+            s.notice = s.t("app.main.errorSavedvariable")
+            end_sync(mut s, true)
         }
         .Wrote => {}
         .BackedUp { marks, errors } => {
@@ -492,28 +507,39 @@ priv fn on_worker(mut s: State, move d: companion.worker.Done) {
             s.picker.busy = false
             s.picker.error = what
         }
-        .GifRead { gif, data, coalesce } => {
+        .GifRead { turn, gif, data, coalesce } => {
+            if turn != s.movie_turn { return }
             let choices = companion.stopmotion.Choices { coalesce }
             choices.scaling = companion.stopmotion.fitting_scale(gif, choices)
             s.movie = Movie { gif: .Some(gif), data, choices }
         }
-        .GifMade { path, w, h, preview, aura } => {
-            s.movie.busy = false
-            s.movie.path = path
-            s.asks.push(.Preview { w, h, pixels: preview })
+        .GifMade { turn, path, w, h, preview, aura } => {
+            if turn == s.movie_turn {
+                s.movie.busy = false
+                s.movie.path = path
+                s.asks.push(.Preview { w, h, pixels: preview })
+            }
             // A second try replaces the first one's aura.
             s.stash.retain({ a => a.slug != aura.slug })
             s.stash.push(aura)
             write_addon(mut s)
         }
-        .GifFailed { what } => {
+        .GifFailed { turn, what } => {
+            if turn != s.movie_turn { return }
             s.movie.busy = false
             s.movie.error = what
         }
     }
 }
 
+/// Carries out a message, and saves the settings if it changed any.
 pub fn update(mut s: State, move m: Msg) {
+    let before: companion.settings.Settings = s.settings.clone()
+    step(mut s, move m)
+    if s.settings != before { save_settings(mut s) }
+}
+
+priv fn step(mut s: State, move m: Msg) {
     match move m {
         .Go { page } => {
             s.page = page
@@ -536,7 +562,6 @@ pub fn update(mut s: State, move m: Msg) {
             if at >= s.games.len() { return }
             s.settings.version = s.games[at].name.clone()
             settle(mut s)
-            save_settings(mut s)
             s.relist()
             rescan(mut s)
         }
@@ -546,7 +571,6 @@ pub fn update(mut s: State, move m: Msg) {
             if s.game() is .Some(g) && at < g.accounts.len() { name = g.accounts[at].name.clone() }
             if name.is_empty() { return }
             s.settings.accounts.insert(s.settings.version.clone(), name)
-            save_settings(mut s)
             s.relist()
             rescan(mut s)
         }
@@ -559,18 +583,16 @@ pub fn update(mut s: State, move m: Msg) {
         .PickLang { at } => {
             s.menu = .None
             if at < companion.i18n.CHOICES.len() { s.settings.lang = companion.i18n.CHOICES[at].0.clone() }
-            save_settings(mut s)
         }
         .PickBackupSize { at } => {
             s.menu = .None
             if at < companion.settings.BACKUP_SIZES.len() { s.settings.backup_max_mb = companion.settings.BACKUP_SIZES[at] }
-            save_settings(mut s)
         }
         .SortBy { column } => {
             s.order = s.order.clicked(column)
             s.relist()
         }
-        .Refresh | .SyncDue => rescan(mut s)
+        .Refresh => rescan(mut s)
         .UpdateDue => {
             s.next_update_ns = 0
             s.updater = .Checking
@@ -588,7 +610,6 @@ pub fn update(mut s: State, move m: Msg) {
         .SaveUser => {
             s.settings.wago_username = s.user_draft.trim()
             s.user_draft = s.settings.wago_username.clone()
-            save_settings(mut s)
             s.relist()
         }
         .SaveKey => {
@@ -597,7 +618,6 @@ pub fn update(mut s: State, move m: Msg) {
             if companion.settings.valid_api_key(s.key_draft) {
                 s.settings.wago_api_key = s.key_draft.clone()
                 s.key_open = false
-                save_settings(mut s)
             }
         }
         .SaveBackup => {
@@ -606,12 +626,10 @@ pub fn update(mut s: State, move m: Msg) {
         }
         .FlipOwn => {
             s.settings.ignore_own_auras = !s.settings.ignore_own_auras
-            save_settings(mut s)
             s.relist()
         }
         .FlipNotify => {
             s.settings.notify = !s.settings.notify
-            save_settings(mut s)
         }
         .FlipAutostart => {
             s.autostart = !s.autostart
@@ -619,28 +637,21 @@ pub fn update(mut s: State, move m: Msg) {
         }
         .FlipMinimized => {
             s.settings.start_minimized = !s.settings.start_minimized
-            save_settings(mut s)
         }
         .FlipBeta => {
             s.settings.beta = !s.settings.beta
-            save_settings(mut s)
-            update(mut s, .UpdateDue)
+            step(mut s, .UpdateDue)
         }
         .FlipBackup => {
             s.settings.backup = !s.settings.backup
-            save_settings(mut s)
         }
         .Reset => {
             s.settings = companion.settings.Settings {}
             s.cache = companion.settings.Cache {}
             s.games = []
             s.scanned = false
-            s.wow_draft = ""
-            s.user_draft = ""
-            s.key_draft = ""
-            s.backup_draft = show_path(s.backup_dir())
+            fill_drafts(mut s)
             s.notice = s.t("app.main.settingswiped")
-            save_settings(mut s)
             save_cache(mut s)
             s.relist()
         }
@@ -667,10 +678,10 @@ pub fn update(mut s: State, move m: Msg) {
             let gif = s.movie.gif.clone() ?? return
             s.movie.busy = true
             s.movie.error = ""
-            s.jobs.push(.MakeGif { root: s.settings.wow_path.clone(), version: s.settings.version.clone(), data: s.movie.data.clone(), gif, choices: s.movie.choices })
+            s.jobs.push(.MakeGif { turn: s.movie_turn, root: s.settings.wow_path.clone(), version: s.settings.version.clone(), data: s.movie.data.clone(), gif, choices: s.movie.choices })
         }
-        .MovieBack => { if s.movie.path.is_empty() { s.movie = Movie {} } else { s.movie.path = "" } }
-        .MovieRestart => { s.movie = Movie {} }
+        .MovieBack => { if s.movie.path.is_empty() { new_movie(mut s, false) } else { s.movie.path = "" } }
+        .MovieRestart => new_movie(mut s, false)
         .PickerOpen => {
             if s.klipy_key.is_empty() { return }
             s.picker.open = true
@@ -686,8 +697,8 @@ pub fn update(mut s: State, move m: Msg) {
         .PickerTake { at } => {
             if at >= s.picker.hits.len() || s.movie.busy { return }
             s.picker.open = false
-            s.movie = Movie { busy: true }
-            s.jobs.push(.FetchGif { hit: s.picker.hits[at].clone() })
+            new_movie(mut s, true)
+            s.jobs.push(.FetchGif { hit: s.picker.hits[at].clone(), turn: s.movie_turn })
             // After the download, so nobody waits for it.
             s.jobs.push(.ShareGif { key: s.klipy_key.clone(), q: s.picker.q.clone(), hit: s.picker.hits[at].clone() })
         }
