@@ -239,7 +239,8 @@ pnpm run build
 - **macOS**: rebuilds `sharp` for x64 and arm64 before the universal build
 - **CodeQL**: runs on push and pull request to `main` and weekly on a schedule
 - **Dependabot**: npm monthly, GitHub Actions weekly, both with a
-  cooldown. Dependabot ignores `luaparse` updates.
+  cooldown. Dependabot ignores `luaparse` updates and version updates for the
+  Vite+ and Vitest packages.
 - **Releases**: publish to GitHub releases, which `electron-updater` reads
 
 ## Important Considerations for Agents
@@ -249,6 +250,10 @@ pnpm run build
 - `pnpm-workspace.yaml` holds a `catalog` for `vite`, `vitest`, `vite-plus`
   and `@vitest/ui`. `vite` resolves to `@voidzero-dev/vite-plus-core`. Keep
   these versions in the catalog, not in `package.json`.
+- Upgrade `vite-plus`, the `vite` alias, `vitest` and `@vitest/ui` together.
+  `vp build` fails if the alias does not match the exact core version that
+  `vite-plus` needs. Run `pnpm view vite-plus@<version> dependencies` to get the
+  matching versions, then run `pnpm install`.
 - `allowBuilds` lists the packages that may run install scripts: `electron`,
   `electron-winstaller`, `esbuild`, `sharp`, `vue-demi`. Add new packages there
   if they need a build step.
