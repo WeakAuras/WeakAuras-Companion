@@ -36,7 +36,7 @@ catalog:
   luxon: 3.7.2
   pinia: 3.0.4
   pinia-plugin-persistedstate-2: 2.0.32
-  playwright: 1.63.0
+  playwright: 1.66.1
   regedit: 5.1.4
   sharp: 0.35.6
   tga: 1.0.7
