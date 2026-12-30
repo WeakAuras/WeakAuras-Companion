@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+
 import { backup } from "@/libs/backup";
 import { grabVersionFromInstalledAddons } from "@/libs/grab-wa-version";
 import { serializeLuaString } from "@/libs/lua-string";
@@ -226,5 +227,7 @@ end)
       }
     });
   }
-  backup(config, addonsInstalled);
+  void backup(config, addonsInstalled).catch((error) =>
+    console.error("Backup failed:", error),
+  );
 }

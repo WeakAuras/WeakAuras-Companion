@@ -1,0 +1,68 @@
+autoInstallPeers: true
+
+allowBuilds:
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+  sharp: true
+  vue-demi: true
+
+catalog:
+  '@iconify-json/fa6-brands': 1.2.5
+  '@iconify-json/mdi': 1.2.3
+  '@iconify/tools': 5.0.14
+  '@iconify/utils': 3.1.8
+  '@intlify/unplugin-vue-i18n': 11.2.10
+  '@types/archiver': 8.0.0
+  '@types/luaparse': 0.2.1
+  '@types/luxon': 3.7.6
+  '@types/node': 26.6.12
+  '@unocss/preset-icons': 66.14.0
+  '@unocss/preset-web-fonts': 66.14.0
+  '@vitejs/plugin-vue': 6.1.2
+  '@vitest/ui': 5.1.2
+  archiver: 8.0.0
+  archiver-utils: 5.0.2
+  electron: 45.8.2
+  electron-builder: 26.18.0
+  electron-log: 5.4.4
+  electron-store: 12.0.0
+  electron-updater: 6.8.11
+  floating-vue: 5.4.0
+  glob: 15.0.10
+  got: 16.0.0
+  happy-dom: 21.0.4
+  luaparse: 0.2.1
+  luxon: 3.7.2
+  pinia: 3.0.4
+  pinia-plugin-persistedstate-2: 2.0.32
+  playwright: 1.63.0
+  regedit: 5.1.4
+  sharp: 0.35.6
+  tga: 1.0.7
+  typescript: 6.0.3
+  unocss: 66.14.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plugin-electron: 1.1.2
+  vite-plugin-electron-renderer: 1.0.0
+  vite-plugin-resolve: 2.5.2
+  vite-plugin-vue-devtools: 8.2.1
+  vite-plugin-webfont-dl: 3.14.1
+  vite-plus: 1.12.0
+  vitest: 5.1.2
+  vitest-browser-vue: 3.1.0
+  vue: 3.5.48
+  vue-i18n: 11.5.3
+  vue-tsc: 3.4.4
+
+overrides:
+  vite@*: 'catalog:'
+  vitest@*: 'catalog:'
+
+peerDependencyRules:
+  allowAny:
+    - vite
+    - vitest
+  allowedVersions:
+    vite: '*'
+    vitest: '*'

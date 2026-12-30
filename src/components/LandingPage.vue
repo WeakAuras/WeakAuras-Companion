@@ -3,21 +3,25 @@
 <script setup lang="ts">
 import fs from "node:fs";
 import path from "node:path";
+
 import { ipcRenderer } from "electron";
+
 import {
   computed,
   onBeforeUnmount,
   onMounted,
-  reactive,
   ref,
   shallowRef,
   watch,
 } from "vue";
+
 import { buildAccountList } from "@/libs/build-account-list";
 import { compareSVwithWago } from "@/libs/compare-sv-with-wago";
+import { rendererReadyChannel } from "@/libs/deep-link-queue";
 import { PlaterSaved, WeakAurasSaved } from "@/libs/grab-sv-files";
 import { isAddonInstalled } from "@/libs/is-addon-installed";
 import { parsePlaterSVdata, parseWeakAurasSVdata } from "@/libs/parse-sv-data";
+import { selectInstalledAddon } from "@/libs/select-installed-addon";
 import {
   createSortByAuthor,
   createSortByString,
@@ -25,20 +29,18 @@ import {
   createSortByType,
   createSortByUpdate,
 } from "@/libs/sort";
+import { toUpdaterViewState, updaterEventChannel } from "@/libs/updater-event";
+import type { UpdaterEvent, UpdaterViewState } from "@/libs/updater-event";
 import userDataPath from "@/libs/user-data-folder";
 import { wowDefaultPath } from "@/libs/utilities";
 import { validateWowPath as validateWowPathFn } from "@/libs/validate-wow-path";
 import { wagoPushHandler } from "@/libs/wago-push-handler";
 import { writeAddonData } from "@/libs/write-addon-data";
-import type {
-  ProgressInfo,
-  UpdateDownloadedEvent,
-  UpdateInfo,
-} from "electron-updater";
 
 import { useStashStore } from "../stores/auras";
 import type { Account, AddonConfig, AuraType, Version } from "../stores/config";
 import { useConfigStore } from "../stores/config";
+
 import About from "./UI/About.vue";
 import AppFooter from "./UI/AppFooter.vue";
 import Aura from "./UI/Aura.vue";
@@ -53,24 +55,6 @@ import TitleBar from "./UI/TitleBar.vue";
 import UIButton from "./UI/UIButton.vue";
 import UpdatedAuraList from "./UI/UpdatedAuraList.vue";
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-type UpdaterEventArg =
-  | { status: "error"; error: Error; message?: string }
-  | { status: "download-progress"; progressInfo: ProgressInfo }
-  | { status: "update-downloaded"; event: UpdateDownloadedEvent }
-  | { status: "update-not-available"; updateInfo: UpdateInfo }
-  | { status: "checking-for-update" }
-  | { status: "update-available"; updateInfo: UpdateInfo };
-
-export interface Updater {
-  status: string | null;
-  progress: number | null;
-  scheduleId: NodeJS.Timeout | null;
-  version: string | null;
-  path: string | null;
-  releaseNotes: string | null;
-}
-
 // Stores
 const config = useConfigStore();
 const stash = useStashStore();
@@ -83,16 +67,10 @@ const addonSelected = ref("WeakAuras");
 const fetching = ref(false);
 const sortedColumn = ref("modified");
 const sortDescending = ref(false);
-const updater = reactive<Updater>({
-  status: null,
-  progress: null,
-  scheduleId: null,
-  version: null,
-  path: null,
-  releaseNotes: null,
-});
-const accountOptions = shallowRef<Array<{ text: string; value: string }>>([]);
-const versionOptions = shallowRef<Array<{ text: string; value: string }>>([]);
+const updater = shallowRef<UpdaterViewState>({ type: "idle" });
+let updaterScheduleId: NodeJS.Timeout | undefined;
+const accountOptions = ref<Array<{ text: string; value: string }>>([]);
+const versionOptions = ref<Array<{ text: string; value: string }>>([]);
 const defaultWOWPath = ref("");
 
 // Toggle functions
@@ -105,6 +83,27 @@ function toggleReport() {
 }
 
 // Computed properties
+const versionSelected = computed((): Version | undefined => {
+  if (!config.wowpath.version || !config.wowpath.versions) {
+    return undefined;
+  }
+  const selectedVersion = config.wowpath.versions.find(
+    (version) => version.name === config.wowpath.version,
+  );
+  return selectedVersion || undefined;
+});
+
+const accountSelected = computed((): Account | null => {
+  const version = versionSelected.value;
+  if (typeof version === "object" && version.accounts) {
+    return (
+      version.accounts.find((account) => account.name === version.account) ||
+      null
+    );
+  }
+  return null;
+});
+
 function getIsAddonInstalled(addon: string) {
   return isAddonInstalled(
     config,
@@ -139,6 +138,17 @@ const addonsInstalled = computed(() =>
   allAddonConfigs.value.filter((addonConfig) => addonConfig.isInstalled),
 );
 
+watch(
+  addonsInstalled,
+  (installedAddons) => {
+    addonSelected.value = selectInstalledAddon(
+      installedAddons,
+      addonSelected.value,
+    );
+  },
+  { immediate: true },
+);
+
 const addonSelectedConfig = computed((): AddonConfig | null => {
   if (!addonSelected.value) return null;
   return (
@@ -148,27 +158,6 @@ const addonSelectedConfig = computed((): AddonConfig | null => {
         addonSelected.value.toLowerCase(),
     ) || null
   );
-});
-
-const versionSelected = computed((): Version | undefined => {
-  if (!config.wowpath.version || !config.wowpath.versions) {
-    return undefined;
-  }
-  const selectedVersion = config.wowpath.versions.find(
-    (version) => version.name === config.wowpath.version,
-  );
-  return selectedVersion || undefined;
-});
-
-const accountSelected = computed((): Account | null => {
-  const version = versionSelected.value;
-  if (typeof version === "object" && version.accounts) {
-    return (
-      version.accounts.find((account) => account.name === version.account) ||
-      null
-    );
-  }
-  return null;
 });
 
 const auras = computed((): AuraType[] => {
@@ -253,9 +242,9 @@ async function checkCompanionUpdates() {
   }
 
   // check for app updates in 2 hours
-  if (updater.scheduleId) clearTimeout(updater.scheduleId);
+  if (updaterScheduleId) clearTimeout(updaterScheduleId);
 
-  updater.scheduleId = setTimeout(
+  updaterScheduleId = setTimeout(
     () => {
       checkCompanionUpdates().catch((error) =>
         console.error("Error checking updates:", error),
@@ -278,13 +267,7 @@ function reset() {
 }
 
 function validateWowPath() {
-  validateWowPathFn(
-    config,
-    versionOptions.value,
-    accountOptions.value,
-    versionSelected.value,
-    auras.value,
-  );
+  validateWowPathFn(config, versionOptions.value, accountOptions.value);
 }
 
 function doWriteAddonData() {
@@ -303,7 +286,6 @@ async function doCompareSVwithWago() {
     accountSelected.value,
     fetching.value,
     addonsInstalled.value,
-    addonSelected.value,
     auras.value,
     updateFetchingState,
     doWriteAddonData,
@@ -370,52 +352,15 @@ onMounted(async () => {
     }
   });
 
-  addIpcListener("updaterHandler", (_event, status: string, arg) => {
-    console.log(`updaterHandler: ${status}`);
+  addIpcListener(updaterEventChannel, (_event, event: UpdaterEvent) => {
+    updater.value = toUpdaterViewState(event);
 
-    if (status === "checking-for-update") {
-      // No additional data for this status
-      return;
-    }
-
-    updater.status = status;
-
-    if (status === "download-progress" && "progressInfo" in arg) {
-      updater.progress = Math.floor(arg.progressInfo.percent);
-    }
-
-    if (status === "update-available") {
-      updater.path = `https://github.com/WeakAuras/WeakAuras-Companion/releases/download/v${arg.version}/${arg.path}`;
-      updater.version = arg.version;
-      updater.releaseNotes = arg.releaseNotes || "";
-    }
-
-    if (
-      (status === "update-not-available" || status === "update-downloaded") &&
-      "updateInfo" in arg
-    ) {
-      updater.path = `https://github.com/WeakAuras/WeakAuras-Companion/releases/download/v${arg.updateInfo.version}/${arg.updateInfo.path}`;
-      updater.version = arg.updateInfo.version;
-
-      // List if `updater.fullChangelog` is set to `true`, `string` otherwise.
-      if (typeof arg.updateInfo.releaseNotes === "string") {
-        updater.releaseNotes = arg.updateInfo.releaseNotes;
-      } else if (Array.isArray(arg.updateInfo.releaseNotes)) {
-        // Convert the array of ReleaseNoteInfo to a string
-        updater.releaseNotes = arg.updateInfo.releaseNotes
-          .map((note: { note: string }) => note.note)
-          .join("\n");
-      } else {
-        updater.releaseNotes = "";
-      }
-
-      console.log(JSON.stringify(arg));
-    }
-
-    if (status === "error" && "error" in arg) {
-      console.error(arg.error);
+    if (event.type === "error") {
+      console.error(event.error, event.message);
     }
   });
+
+  ipcRenderer.send(rendererReadyChannel);
 
   // set default wow path
   if (!config.wowpath.validated) {

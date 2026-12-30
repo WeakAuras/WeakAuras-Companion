@@ -46,7 +46,10 @@
       "provider": "github"
     },
     "extraResources": [
-      "node_modules/regedit/vbs/*"
+      {
+        "from": "node_modules/regedit/vbs",
+        "to": "node_modules/regedit/vbs"
+      }
     ]
   },
   "nsis": {

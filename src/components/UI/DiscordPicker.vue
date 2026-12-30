@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+
 import clickOutside from "@/libs/click-outside";
 
 import GifPicker from "./GifPicker.vue";

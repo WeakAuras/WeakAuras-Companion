@@ -1,5 +1,6 @@
 import path, { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import {
   app,
   BrowserWindow,
@@ -13,15 +14,21 @@ import {
   Tray,
 } from "electron";
 import type { OpenDialogOptions } from "electron";
+
 import log from "electron-log/main";
 import Store from "electron-store";
-import type {
-  ProgressInfo,
-  UpdateCheckResult,
-  UpdateDownloadedEvent,
-  UpdateInfo,
-} from "electron-updater";
+import type { UpdateCheckResult } from "electron-updater";
 import { autoUpdater } from "electron-updater";
+
+import {
+  createDeepLinkQueue,
+  rendererReadyChannel,
+} from "../../src/libs/deep-link-queue";
+import {
+  toUpdaterReleaseInfo,
+  updaterEventChannel,
+} from "../../src/libs/updater-event";
+import type { UpdaterEvent } from "../../src/libs/updater-event";
 
 import {
   buildUpdateAvailableNotificationOptions,
@@ -82,6 +89,11 @@ let mainWindow: BrowserWindow | null = null;
 const winURL = null;
 let updateAvailableNotificationShown = false;
 
+function sendUpdaterEvent(event: UpdaterEvent) {
+  if (!mainWindow?.webContents) return;
+  mainWindow.webContents.send(updaterEventChannel, event);
+}
+
 const trayIconPath = join(
   process.env.PUBLIC,
   process.platform === "darwin" ? "icon-light.png" : "bigicon.png",
@@ -94,13 +106,22 @@ const notificationIconPath = join(
 const trayIcon = nativeImage.createFromPath(trayIconPath);
 const notificationIcon = nativeImage.createFromPath(notificationIconPath);
 
+const deepLinkQueue = createDeepLinkQueue((link) => {
+  mainWindow?.webContents.send("linkHandler", link);
+});
+
 function handleLinks(link: string) {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("linkHandler", link);
-  }
+  deepLinkQueue.enqueue(link);
 }
 
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  handleLinks(url);
+});
+
 async function createWindow() {
+  deepLinkQueue.markNotReady();
+
   const isMac = process.platform === "darwin";
 
   mainWindow = new BrowserWindow({
@@ -131,6 +152,10 @@ async function createWindow() {
     show: !config.startminimize,
   });
 
+  mainWindow.webContents.on("did-start-loading", () => {
+    deepLinkQueue.markNotReady();
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     // electron-vite-vue#298
     mainWindow.loadURL(url);
@@ -149,6 +174,7 @@ async function createWindow() {
   });
 
   mainWindow?.on("closed", () => {
+    deepLinkQueue.markNotReady();
     mainWindow = null;
   });
 
@@ -203,11 +229,6 @@ async function createWindow() {
         autoUpdater
           .checkForUpdates()
           .then((UpdateCheckResult: UpdateCheckResult) => {
-            mainWindow?.webContents.send(
-              "updaterHandler",
-              "checking-for-update",
-              UpdateCheckResult,
-            );
             ({ cancellationToken } = UpdateCheckResult);
           });
       },
@@ -291,11 +312,6 @@ if (!app.requestSingleInstanceLock()) {
       autoUpdater
         .checkForUpdates()
         .then((UpdateCheckResult: UpdateCheckResult) => {
-          mainWindow?.webContents.send(
-            "updaterHandler",
-            "checking-for-update",
-            UpdateCheckResult,
-          );
           ({ cancellationToken } = UpdateCheckResult);
         });
     }
@@ -322,12 +338,6 @@ app.on("activate", () => {
 app.setAppUserModelId("wtf.weakauras.companion");
 app.setAsDefaultProtocolClient("weakauras-companion");
 
-// Protocol handler for macOS
-app.on("open-url", (event, url) => {
-  event.preventDefault();
-  handleLinks(url);
-});
-
 app.on("web-contents-created", (webContentsCreatedEvent, webContents) => {
   webContents.on("before-input-event", (beforeInputEvent, input) => {
     const { code, alt, control, shift, meta } = input;
@@ -346,6 +356,11 @@ app.on("web-contents-created", (webContentsCreatedEvent, webContents) => {
 
 ipcMain.on("get-user-data-path", (event) => {
   event.returnValue = app.getPath("userData");
+});
+
+ipcMain.on(rendererReadyChannel, (event) => {
+  if (event.sender !== mainWindow?.webContents) return;
+  deepLinkQueue.markReady();
 });
 
 ipcMain.handle("openDialog", (event, args: OpenDialogOptions) => {
@@ -421,11 +436,6 @@ ipcMain.handle("checkUpdates", (_event, isBeta) => {
   autoUpdater.allowPrerelease = isBeta === true;
 
   autoUpdater.checkForUpdates().then((UpdateCheckResult: UpdateCheckResult) => {
-    mainWindow?.webContents.send(
-      "updaterHandler",
-      "checking-for-update",
-      UpdateCheckResult,
-    );
     ({ cancellationToken } = UpdateCheckResult);
   });
 });
@@ -454,15 +464,14 @@ ipcMain.handle("getLang", () => {
 
 // updater functions
 autoUpdater.on("checking-for-update", () => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("updaterHandler", "checking-for-update");
-  }
+  sendUpdaterEvent({ type: "checking-for-update" });
 });
 
-autoUpdater.on("update-available", (info: UpdateInfo) => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("updaterHandler", "update-available", info);
-  }
+autoUpdater.on("update-available", (info) => {
+  sendUpdaterEvent({
+    type: "update-available",
+    updateInfo: toUpdaterReleaseInfo(info),
+  });
 
   if (!updateAvailableNotificationShown) {
     const notification = new Notification(
@@ -482,35 +491,33 @@ autoUpdater.on("update-available", (info: UpdateInfo) => {
   }
 });
 
-autoUpdater.on("update-not-available", (info: UpdateInfo) => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send(
-      "updaterHandler",
-      "update-not-available",
-      info,
-    );
-  }
+autoUpdater.on("update-not-available", (info) => {
+  sendUpdaterEvent({
+    type: "update-not-available",
+    updateInfo: toUpdaterReleaseInfo(info),
+  });
 });
 
 autoUpdater.on("error", (err: Error, message?: string) => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("updaterHandler", "error", err, message);
-    mainWindow?.setProgressBar(-1);
-  }
+  sendUpdaterEvent({
+    type: "error",
+    error: err.message,
+    ...(message === undefined ? {} : { message }),
+  });
+  if (mainWindow?.webContents) mainWindow.setProgressBar(-1);
 });
 
-autoUpdater.on("download-progress", (info: ProgressInfo) => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("updaterHandler", "download-progress", info);
-    mainWindow?.setProgressBar(info.percent / 100);
-  }
+autoUpdater.on("download-progress", (info) => {
+  sendUpdaterEvent({ type: "download-progress", percent: info.percent });
+  if (mainWindow?.webContents) mainWindow.setProgressBar(info.percent / 100);
 });
 
-autoUpdater.on("update-downloaded", (event: UpdateDownloadedEvent) => {
-  if (mainWindow?.webContents) {
-    mainWindow?.webContents.send("updaterHandler", "update-downloaded", event);
-    mainWindow?.setProgressBar(-1);
-  }
+autoUpdater.on("update-downloaded", (event) => {
+  sendUpdaterEvent({
+    type: "update-downloaded",
+    updateInfo: toUpdaterReleaseInfo(event),
+  });
+  if (mainWindow?.webContents) mainWindow.setProgressBar(-1);
 });
 
 // Exit cleanly on request from parent process in development mode.

@@ -1,7 +1,10 @@
 import path from "node:path";
+
 import { ref } from "vue";
-import userDataPath from "@/libs/user-data-folder";
+
 import { defineStore } from "pinia";
+
+import userDataPath from "@/libs/user-data-folder";
 
 export interface WowPath {
   validated: boolean;
@@ -26,6 +29,10 @@ export interface AccountOptions {
   value: string;
 }
 
+export type SavedVariableParseResult =
+  | { status: "valid"; auras: any[] }
+  | { status: "invalid" };
+
 export interface AddonConfig {
   addonName: string;
   wagoAPI: string;
@@ -37,7 +44,10 @@ export interface AddonConfig {
     version: Version,
     account: Account,
   ) => string | false;
-  parseFunction: (WeakAurasSavedData: any, config: AddonConfig) => any[];
+  parseFunction: (
+    WeakAurasSavedData: any,
+    config: AddonConfig,
+  ) => SavedVariableParseResult;
   ignoreOwnAuras?: boolean;
   wagoUsername?: string | null;
 }

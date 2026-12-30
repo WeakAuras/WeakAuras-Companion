@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import path from "node:path";
+
 import { shell } from "electron";
+
 import { computed, onMounted } from "vue";
+
+import { storeToRefs } from "pinia";
+
 import {
   deflate,
   encode,
@@ -9,7 +14,6 @@ import {
   serialize,
   StopMotionTemplate,
 } from "@/libs/stopmotion";
-import { storeToRefs } from "pinia";
 
 import { useStashStore } from "../../stores/auras";
 import { useStopMotionStore } from "../../stores/stopmotion";
@@ -35,8 +39,8 @@ const weakauras_string = computed(() => {
   SMtemplate.d.backgroundTexture = stopMotionInput.value;
   SMtemplate.d.uid = generateUniqueID();
 
-  if (gif.value.tenor === true) {
-    SMtemplate.d.tenorID = gif.value.tenorID;
+  if (gif.value.source.kind === "tenor") {
+    SMtemplate.d.tenorID = gif.value.source.tenorID;
   } else {
     delete SMtemplate.d.tenorID;
   }

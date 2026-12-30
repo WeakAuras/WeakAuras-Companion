@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useStashStore } from "../../stores/auras";
+
 import Aura from "./Aura.vue";
 import UIButton from "./UIButton.vue";
 
@@ -16,7 +17,7 @@ function close() {
 function clearList(event: Event) {
   event.preventDefault();
   event.stopPropagation();
-  stash.$reset();
+  stash.clear();
   emit("close");
 }
 </script>

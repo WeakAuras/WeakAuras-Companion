@@ -1,5 +1,11 @@
 import fs from "node:fs";
+
 import { ipcRenderer } from "electron";
+
+import type { Response } from "got";
+import got from "got";
+import luaparse from "luaparse";
+
 import type {
   Account,
   AddonConfig,
@@ -7,9 +13,6 @@ import type {
   ConfigState,
   Version,
 } from "@/stores/config";
-import type { Response } from "got";
-import got from "got";
-import luaparse from "luaparse";
 
 import hash from "./hash";
 import { isAddonInstalled } from "./is-addon-installed";
@@ -18,10 +21,34 @@ function refreshWago() {
   ipcRenderer.invoke("refreshWago");
 }
 
-interface WagoApiResponse {
-  data: string;
-  status: number;
-  [Symbol.iterator](): Iterator<string>;
+interface WagoApiData {
+  _id: string;
+  changelog?: { format: string; text: string };
+  created?: string;
+  modified?: string;
+  name?: string;
+  regionType?: string | null;
+  slug: string;
+  username?: string;
+  version?: number;
+  versionString?: string;
+}
+
+function isWagoApiData(value: unknown): value is WagoApiData {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const data = value as WagoApiData;
+  return typeof data.slug === "string" && typeof data._id === "string";
+}
+
+function getWagoApiData(body: unknown): WagoApiData[] | null {
+  if (!Array.isArray(body) || !body.every(isWagoApiData)) {
+    return null;
+  }
+
+  return body;
 }
 
 type FetchingUpdateCallback = (fetching: boolean) => void;
@@ -33,7 +60,6 @@ export async function compareSVwithWago(
   accountSelected: Account,
   fetchingState: boolean,
   addonsInstalled: AddonConfig[],
-  addonSelected: string,
   aurasToCompare: AuraType[],
   fetchingUpdateCallback: FetchingUpdateCallback,
   writeAddonDataCallback: WriteAddonDataCallback,
@@ -53,17 +79,6 @@ export async function compareSVwithWago(
       return hash.hashFnv32a(account, true).toString();
     }
     return "";
-  };
-
-  const setFirstAddonInstalledSelected = (
-    addonsInstalled: AddonConfig[],
-    addonSelected: string,
-  ) => {
-    if (addonsInstalled.length === 0) {
-      return addonSelected;
-    }
-
-    return addonsInstalled[0].addonName;
   };
 
   const scheduleRefreshWago = (timeout: number) => {
@@ -147,9 +162,33 @@ export async function compareSVwithWago(
     const data = readFile(svPath);
     const savedData = parseLua(data);
 
-    if (savedData) {
-      fileAuraData = [...fileAuraData, ...conf.parseFunction(savedData, conf)];
+    if (!savedData) {
+      fetching = false;
+      fetchingUpdateCallback(fetching);
+      scheduleRefreshWago(MINUTES_30);
+      return;
     }
+
+    let parsedData;
+
+    try {
+      parsedData = conf.parseFunction(savedData, conf);
+    } catch (error) {
+      console.error(`Error parsing ${conf.addonName} saved variables`, error);
+      fetching = false;
+      fetchingUpdateCallback(fetching);
+      scheduleRefreshWago(MINUTES_30);
+      return;
+    }
+
+    if (parsedData.status !== "valid") {
+      fetching = false;
+      fetchingUpdateCallback(fetching);
+      scheduleRefreshWago(MINUTES_30);
+      return;
+    }
+
+    fileAuraData = [...fileAuraData, ...parsedData.auras];
   }
 
   // clean up auras
@@ -219,10 +258,10 @@ export async function compareSVwithWago(
   }
 
   // Get each encoded string
-  const promisesWagoCallsComplete = [];
+  const metadataRequests: { config: AddonConfig; promise: Promise<void> }[] =
+    [];
   const promisesWagoDataCallsComplete = [];
-  const received = [];
-  let allAurasFetched = [];
+  const receivedByAddon = new Map<string, Set<string>>();
 
   addonConfigs.forEach((config) => {
     // Make a list of unique auras to fetch
@@ -243,68 +282,79 @@ export async function compareSVwithWago(
       return;
     }
 
-    allAurasFetched = [...allAurasFetched, ...fetchAuras];
-
     // Get data from Wago api
-    promisesWagoCallsComplete.push(
-      got
-        .post<WagoApiResponse>(config.wagoAPI, {
-          ...gotOptions,
-          responseType: "json",
-          json: {
-            ids: fetchAuras,
-          },
-        })
-        .then((response: Response<WagoApiResponse>) => {
-          const data: WagoApiResponse = response.body;
+    const promise = got
+      .post<unknown>(config.wagoAPI, {
+        ...gotOptions,
+        responseType: "json",
+        json: {
+          ids: fetchAuras,
+        },
+      })
+      .then((response: Response<unknown>) => {
+        const wagoApiData = getWagoApiData(response.body);
 
-          // metadata received from Wago API
-          Object.values(data).forEach((wagoData) => {
-            received.push(wagoData.slug);
-            received.push(wagoData._id);
+        if (!wagoApiData) {
+          throw new Error(
+            `Invalid Wago metadata response for ${config.addonName}`,
+          );
+        }
 
-            auras.forEach((aura) => {
-              if (aura.slug === wagoData.slug || aura.slug === wagoData._id) {
-                aura.name = wagoData.name;
-                aura.author = wagoData.username;
-                aura.created = new Date(wagoData.created);
-                aura.wagoSemver = wagoData.versionString;
-                aura.changelog = wagoData.changelog;
-                aura.modified = new Date(wagoData.modified);
-                aura.regionType = wagoData.regionType;
-                aura.wagoid = wagoData._id;
-                aura.source = "Wago";
+        const received = new Set<string>();
 
-                if (
-                  !aura.ignoreWagoUpdate &&
-                  wagoData.version > aura.version &&
-                  (aura.wagoVersion === null ||
-                    wagoData.version > aura.wagoVersion ||
-                    aura.encoded === null) &&
-                  !(
-                    config.ignoreOwnAuras &&
-                    wagoData.username === config.wagoUsername
-                  )
-                ) {
-                  promisesWagoDataCallsComplete.push(
-                    got(
-                      `https://data.wago.io/api/raw/encoded?id=${wagoData._id}`,
-                      {
-                        ...gotOptions,
-                        responseType: "text",
-                      },
-                    ),
-                  );
-                }
-                aura.wagoVersion = wagoData.version;
+        // metadata received from Wago API
+        wagoApiData.forEach((wagoData) => {
+          received.add(wagoData.slug);
+          received.add(wagoData._id);
+
+          auras.forEach((aura) => {
+            if (
+              aura.addonConfig.addonName === config.addonName &&
+              (aura.slug === wagoData.slug || aura.slug === wagoData._id)
+            ) {
+              aura.name = wagoData.name;
+              aura.author = wagoData.username;
+              aura.created = new Date(wagoData.created);
+              aura.wagoSemver = wagoData.versionString;
+              aura.changelog = wagoData.changelog;
+              aura.modified = new Date(wagoData.modified);
+              aura.regionType = wagoData.regionType;
+              aura.wagoid = wagoData._id;
+              aura.source = "Wago";
+
+              if (
+                !aura.ignoreWagoUpdate &&
+                wagoData.version > aura.version &&
+                (aura.wagoVersion === null ||
+                  wagoData.version > aura.wagoVersion ||
+                  aura.encoded === null) &&
+                !(
+                  config.ignoreOwnAuras &&
+                  wagoData.username === config.wagoUsername
+                )
+              ) {
+                promisesWagoDataCallsComplete.push(
+                  got(
+                    `https://data.wago.io/api/raw/encoded?id=${wagoData._id}`,
+                    {
+                      ...gotOptions,
+                      responseType: "text",
+                    },
+                  ),
+                );
               }
-            });
+              aura.wagoVersion = wagoData.version;
+            }
           });
-        }),
-    );
+        });
+
+        receivedByAddon.set(config.addonName, received);
+      });
+
+    metadataRequests.push({ config, promise });
   });
 
-  if (promisesWagoCallsComplete.length === 0) {
+  if (metadataRequests.length === 0) {
     // No data for any addon available. Nothing to update.
     try {
       if (
@@ -316,8 +366,6 @@ export async function compareSVwithWago(
     } finally {
       fetching = false;
       fetchingUpdateCallback(fetching);
-
-      setFirstAddonInstalledSelected(addonsInstalled, addonSelected);
 
       accountSelected.lastWagoUpdate = new Date();
 
@@ -355,34 +403,34 @@ export async function compareSVwithWago(
     let nextRefresh = MINUTES_60;
 
     try {
-      const results = await Promise.allSettled(promisesWagoCallsComplete);
+      const results = await Promise.allSettled(
+        metadataRequests.map(({ promise }) => promise),
+      );
 
       results.forEach((result, index) => {
+        const { config } = metadataRequests[index];
+
         if (result.status === "rejected") {
           const error = result.reason;
           const responseCode = error?.response?.statusCode || "Unknown";
+
           if (responseCode && responseCode !== 404) {
             nextRefresh = MINUTES_30;
+          } else if (responseCode === 404) {
+            receivedByAddon.set(config.addonName, new Set());
           }
+
           console.error(
-            error.request.requestUrl.href,
+            error?.request?.requestUrl?.href,
             error?.message,
             `HTTP status code: ${responseCode}`,
             `Request parameters: ${JSON.stringify(error?.config?.params)}`,
           );
-        } else if (result.status !== "fulfilled") {
-          console.log("Unknown status", index, result);
         }
       });
     } catch (error) {
       console.error("Error handling promisesWagoCallsComplete:", error);
       nextRefresh = MINUTES_30;
-    }
-
-    if (allAurasFetched.length === 0) {
-      accountSelected.lastWagoUpdate = new Date();
-      scheduleRefreshWago(nextRefresh);
-      return;
     }
 
     try {
@@ -392,7 +440,7 @@ export async function compareSVwithWago(
             nextRefresh = MINUTES_30;
           }
           console.error(
-            error.request.requestUrl.href,
+            error?.request?.requestUrl?.href,
             error?.message,
             `HTTP status code: ${error.response?.statusCode}`,
             `Request parameters: ${JSON.stringify(error?.config?.params)}`,
@@ -407,12 +455,18 @@ export async function compareSVwithWago(
       const wagoEncodedStrings = await Promise.all(promisesResolved);
       console.log("promisesWagoDataCallsComplete");
 
-      wagoEncodedStrings.forEach((wagoResp: WagoApiResponse) =>
+      wagoEncodedStrings.forEach((wagoResp: any) =>
         handleAuraUpdate(wagoResp, auras),
       );
 
       for (let i = auras.length - 1; i >= 0; i--) {
-        if (!received.includes(auras[i]?.slug)) {
+        const addonName = auras[i]?.addonConfig?.addonName;
+
+        if (
+          addonName &&
+          receivedByAddon.has(addonName) &&
+          !receivedByAddon.get(addonName)?.has(auras[i].slug)
+        ) {
           auras.splice(i, 1);
         }
       }
@@ -426,7 +480,6 @@ export async function compareSVwithWago(
     } finally {
       fetching = false;
       fetchingUpdateCallback(fetching);
-      setFirstAddonInstalledSelected(addonsInstalled, addonSelected);
       accountSelected.lastWagoUpdate = new Date();
       scheduleRefreshWago(nextRefresh);
     }
