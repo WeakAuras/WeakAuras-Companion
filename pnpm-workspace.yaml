@@ -30,7 +30,7 @@ catalog:
   electron-updater: 6.8.11
   floating-vue: 5.4.0
   glob: 15.0.10
-  got: 16.0.0
+  got: 16.3.2
   happy-dom: 21.0.4
   luaparse: 0.2.1
   luxon: 3.7.2
