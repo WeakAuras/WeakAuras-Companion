@@ -230,6 +230,77 @@ describe("compareSVwithWago", () => {
     expect(auras[0].encoded).toBe("encoded-data");
   });
 
+  describe("with more auras than Wago checks per request", () => {
+    const slugs = Array.from({ length: 250 }, (_, i) => `aura-${i}`);
+
+    // Like Wago, which ignores every id after the first 200.
+    function checkAuras({ json }: { json: { ids: string[] } }) {
+      return {
+        ok: true,
+        body: json.ids
+          .slice(0, 200)
+          .map((slug) => ({ _id: `id-${slug}`, slug, version: 1 })),
+      };
+    }
+
+    async function syncAuras() {
+      const { compareSVwithWago } = await import("./compare-sv-with-wago");
+      const weakAurasConfig = makeAddon("WeakAuras", slugs);
+      const auras = slugs.map((slug) =>
+        makeCachedAura(slug, weakAurasConfig),
+      ) as any[];
+
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      readFileSync.mockReturnValue("WeakAurasSaved = {}");
+
+      await new Promise<void>((resolve) => {
+        void compareSVwithWago(
+          { wagoApiKey: "" } as any,
+          { account: "test-account" } as any,
+          { lastWagoUpdate: null } as any,
+          false,
+          [weakAurasConfig],
+          auras,
+          (fetching) => {
+            if (!fetching) resolve();
+          },
+          vi.fn(),
+        );
+      });
+
+      return auras;
+    }
+
+    test("checks every aura", async () => {
+      wagoRequestMock.mockImplementation(checkAuras);
+
+      const auras = await syncAuras();
+
+      expect(auras.map((aura) => aura.slug)).toEqual(slugs);
+      expect(auras.every((aura) => aura.wagoVersion === 1)).toBe(true);
+    });
+
+    test("keeps every aura when one request fails", async () => {
+      wagoRequestMock
+        .mockImplementationOnce(checkAuras)
+        .mockResolvedValueOnce({ ok: false, message: "no", statusCode: 503 });
+
+      const auras = await syncAuras();
+
+      expect(auras.map((aura) => aura.slug)).toEqual(slugs);
+    });
+
+    test("only prunes the auras of a request that returns 404", async () => {
+      wagoRequestMock
+        .mockImplementationOnce(checkAuras)
+        .mockResolvedValueOnce({ ok: false, message: "no", statusCode: 404 });
+
+      const auras = await syncAuras();
+
+      expect(auras.map((aura) => aura.slug)).toEqual(slugs.slice(0, 200));
+    });
+  });
+
   test("keeps the current 404 behavior for the requested add-on", async () => {
     const { compareSVwithWago } = await import("./compare-sv-with-wago");
     const weakAurasConfig = makeAddon("WeakAuras", ["missing-aura"]);
