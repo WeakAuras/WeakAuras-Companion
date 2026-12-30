@@ -20,7 +20,7 @@ catalog:
   '@unocss/preset-icons': 66.10.1
   '@unocss/preset-web-fonts': 66.10.1
   '@vitejs/plugin-vue': 6.0.7
-  '@vitest/ui': 4.1.11
+  '@vitest/ui': 5.1.2
   archiver: 8.0.0
   archiver-utils: 5.0.2
   electron: 44.3.0
@@ -42,14 +42,14 @@ catalog:
   tga: 1.0.7
   typescript: 6.0.3
   unocss: 66.10.1
-  vite: npm:@voidzero-dev/vite-plus-core@0.3.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vite-plugin-electron: 1.1.2
   vite-plugin-electron-renderer: 1.0.0
   vite-plugin-resolve: 2.5.2
   vite-plugin-vue-devtools: 8.2.1
   vite-plugin-webfont-dl: 3.12.0
   vite-plus: 1.12.0
-  vitest: 4.1.11
+  vitest: 5.1.2
   vitest-browser-vue: 3.1.0
   vue: 3.5.42
   vue-i18n: 11.4.10
