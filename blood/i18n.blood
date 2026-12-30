@@ -1,0 +1,43 @@
+/// Looks up texts in the user's language.
+namespace companion.i18n
+
+/// The languages in the settings, as they call themselves.
+pub const CHOICES: [(str, str); 7] = [
+    ("zh-cn", "中文 (简体) (zh-cn)"),
+    ("de", "Deutsch (de)"),
+    ("en", "English (en)"),
+    ("es", "Español (es)"),
+    ("fr", "Français (fr)"),
+    ("ru", "Русский (ru)"),
+    ("tr", "Türkçe (tr)"),
+]
+
+priv fn column(lang: str) -> u64 {
+    for i in 0..companion.strings.LANGS.len() { if companion.strings.LANGS[i] == lang { return i } }
+    0
+}
+
+priv fn row(key: str) -> Option<u64> { (try std.slice.binary_search_by(companion.strings.ROWS, { r => r.0.cmp(key) })).ok() }
+
+/// The text for `key`, in English when `lang` has none, and the key itself when nobody has it.
+pub fn t(lang: str, key: str) -> str {
+    let i: u64 = row(key) ?? return key.clone()
+    let cell: str = companion.strings.ROWS[i].1[column(lang)].clone()
+    if cell.is_empty() { companion.strings.ROWS[i].1[0].clone() } else { cell }
+}
+
+/// 0 for one, 1 for a few, 2 for many. Only Russian has all three.
+priv fn slavic(n: u64) -> u64 {
+    if n % 10 == 1 && n % 100 != 11 { return 0 }
+    if n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 10 && n % 100 < 20) { 1 } else { 2 }
+}
+
+/// "5 minutes ago". Times in the future count as now.
+pub fn ago(lang: str, elapsed_ms: i64) -> str {
+    let s: u64 = std.num.max(elapsed_ms / 1000, 0).to_u64()
+    let pick: (str, u64) = if s >= 31_536_000 { ("year", s / 31_536_000) } else if s >= 2_592_000 { ("month", s / 2_592_000) } else if s >= 86_400 { ("day", s / 86_400) } else if s >= 3600 { ("hour", s / 3600) } else if s >= 60 { ("minute", s / 60) } else { ("second", s) }
+    let n: u64 = pick.1
+    let forms: Vec<str> = t(lang, "ago.${pick.0}").split(" | ")
+    let at: u64 = if lang == "ru" { slavic(n) } else if n == 1 || (n == 0 && lang == "fr") { 0 } else { 1 }
+    forms[std.num.min(at, forms.len() - 1)].replace("{n}", "$n")
+}

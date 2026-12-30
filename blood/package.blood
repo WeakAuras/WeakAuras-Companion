@@ -1,0 +1,27 @@
+/// WeakAuras Companion, rewritten in Blood.
+Package {
+    name: "companion"
+    version: "5.3.1"
+    entry: "companion.main"
+    toolchain: "0.0.27"
+    windows: Windows {
+        icon: "native/icon.ico"
+        product: "WeakAuras Companion"
+        description: "WeakAuras Companion"
+        company: "The WeakAuras Team"
+        copyright: "GPL-2.0-or-later"
+    }
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "motion", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "semver", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["wac_*"]
+        common: Link { include_dirs: ["native"] }
+        macos: Link { c_sources: ["native/shell_none.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+        linux: Link { c_sources: ["native/shell_none.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+        windows: Link {
+            c_sources: ["native/shell_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["user32", "shell32", "ole32", "uuid", "advapi32", "comctl32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

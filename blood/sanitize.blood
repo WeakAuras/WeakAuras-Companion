@@ -1,0 +1,373 @@
+/// Turns Wago changelogs (BBCode or Markdown) into the plain text the addons show.
+///
+/// The Markdown rules are the ones of the npm package `remove-markdown` that the Electron app
+/// used, applied in the same order.
+namespace companion.sanitize
+
+/// Longer changelogs are cut before cleaning, which keeps the rules' worst case small.
+const MAX_LEN: u64 = 65536
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+priv fn line_end(s: str, from: u64) -> u64 { s.find_from("\n", from) ?? s.len() }
+
+/// The first `c` or `d` in `from..to`.
+priv fn find_either(s: str, from: u64, to: u64, c: u8, d: u8) -> Option<u64> {
+    for i in from..to { if s.byte(i) == c || s.byte(i) == d { return .Some(i) } }
+    .None
+}
+
+priv fn prepare(text: str) -> str {
+    let end: u64 = if text.len() > MAX_LEN { text.floor_char_boundary(MAX_LEN) } else { text.len() }
+    let cut: str = text[..end].clone()
+    let unix: str = cut.replace("\r\n", "\n")
+    unix.replace("\r", "\n")
+}
+
+/// Drops `[tag]..[/tag]` pairs and keeps what is between them.
+pub fn bbcode(text: str) -> str {
+    let s: str = prepare(text)
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '[' || !is_word(at(s, i + 1)) {
+            i += 1
+            continue
+        }
+        let j: u64 = i + 1
+        while is_word(at(s, j)) { j += 1 }
+        if at(s, j) == '=' { j = s.find_from("]", j) ?? s.len() }
+        if at(s, j) != ']' {
+            i += 1
+            continue
+        }
+        let body: u64 = j + 1
+        let close: Option<(u64, u64)> = closing_tag(s, body)
+        let .Some(range) = close else { break }
+        out.push(s[kept..i])
+        out.push(s[body..range.0])
+        i = range.1
+        kept = i
+    }
+    out.push(s[kept..])
+    out
+}
+
+priv fn closing_tag(s: str, from: u64) -> Option<(u64, u64)> {
+    let i: u64 = from
+    loop {
+        i = s.find_from("[/", i) ?? return .None
+        let j: u64 = i + 2
+        while is_word(at(s, j)) { j += 1 }
+        if j > i + 2 && at(s, j) == ']' { return .Some((i, j + 1)) }
+        i += 2
+    }
+}
+
+priv fn strip_html(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    loop {
+        let open: u64 = s.find_from("<", i) ?? break
+        let close: u64 = s.find_from(">", open) ?? break
+        out.push(s[i..open])
+        i = close + 1
+    }
+    out.push(s[i..])
+    out
+}
+
+priv fn strip_setext(move s: str) -> str {
+    let i: u64 = 0
+    while at(s, i) == '=' || at(s, i) == '-' { i += 1 }
+    if i < 2 { return s }
+    while is_space(at(s, i)) { i += 1 }
+    if i == s.len() { "" } else { s }
+}
+
+priv fn strip_footnotes(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    loop {
+        let open: u64 = s.find_from("[^", i) ?? break
+        let end: u64 = line_end(s, open)
+        let close: Option<u64> = if open + 3 < end { find_either(s, open + 3, end, ']', ']') } else { .None }
+        let .Some(c) = close else {
+            // Nothing later on this line has an end either.
+            i = end
+            continue
+        }
+        out.push(s[kept..open])
+        i = c + 1
+        if at(s, i) == ':' && at(s, i + 1) == ' ' && line_end(s, i) == s.len() { i = s.len() }
+        kept = i
+    }
+    out.push(s[kept..])
+    out
+}
+
+/// Drops a `[name]: url` definition on the last line, with up to two spaces before it.
+priv fn strip_last_reference(move s: str) -> str {
+    let open: u64 = s.find_from("[", s.rfind("\n") ?? 0) ?? return s
+    let _ = s.find_from("]: ", open + 1) ?? return s
+    let from: u64 = open
+    let n: u64 = 0
+    while n < 2 && from > 0 && is_space(s.byte(from - 1)) {
+        from -= 1
+        n += 1
+    }
+    s[..from].clone()
+}
+
+/// Handles `[text](url)` and `[text][ref]`; an image (`!` in front) is dropped, a link keeps its text.
+priv fn strip_links(s: str, images: bool) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    let opener: str = if images { "![" } else { "[" }
+    loop {
+        let open: u64 = s.find_from(opener, i) ?? break
+        let end: u64 = line_end(s, open)
+        let text: u64 = open + opener.len()
+        let hit: Option<(u64, u64)> = link_end(s, text, end)
+        let .Some(r) = hit else {
+            // Nothing later on this line is a link either.
+            i = end
+            continue
+        }
+        out.push(s[kept..open])
+        if !images { out.push(s[text..r.0]) }
+        i = r.1
+        kept = i
+    }
+    out.push(s[kept..])
+    out
+}
+
+/// Where the link text ends, and where the whole link does.
+priv fn link_end(s: str, from: u64, end: u64) -> Option<(u64, u64)> {
+    for i in from..end {
+        if s.byte(i) != ']' || (at(s, i + 1) != '[' && at(s, i + 1) != '(') { continue }
+        if i + 2 > end { return .None }
+        let close: u64 = find_either(s, i + 2, end, ']', ')') ?? return .None
+        return .Some((i, close + 1))
+    }
+    .None
+}
+
+priv fn strip_quote(move s: str) -> str {
+    let i: u64 = 0
+    while i < 3 && is_space(at(s, i)) { i += 1 }
+    if at(s, i) != '>' { return s }
+    i += 1
+    if is_space(at(s, i)) { i += 1 }
+    s[i..].clone()
+}
+
+/// Drops a text that is nothing but one `[name]: url "title"` definition.
+priv fn strip_only_reference(move s: str) -> str {
+    let i: u64 = 0
+    while i < 2 && is_space(at(s, i)) { i += 1 }
+    if i == 0 || at(s, i) != '[' { return s }
+    let end: u64 = line_end(s, i)
+    let from: u64 = i + 1
+    loop {
+        let close: u64 = s.find_from("]: ", from) ?? break
+        if close > end { break }
+        let j: u64 = close + 3
+        while j < s.len() && !is_space(s.byte(j)) { j += 1 }
+        let last: u64 = s.len()
+        while last > j && is_space(s.byte(last - 1)) { last -= 1 }
+        let titled: bool = last >= j + 3 && at(s, j) == ' ' && at(s, j + 1) == '"' && s.byte(last - 1) == '"' && line_end(s, j) >= last
+        if j > close + 3 && (last == j || titled) { return "" }
+        from = close + 1
+    }
+    s
+}
+
+/// Skips whitespace from `i`, and answers where it ends and the last newline in it.
+priv fn space_run(s: str, i: u64) -> (u64, Option<u64>) {
+    let j: u64 = i
+    let last: Option<u64> = .None
+    while j < s.len() && is_space(s.byte(j)) {
+        if s.byte(j) == '\n' { last = .Some(j) }
+        j += 1
+    }
+    (j, last)
+}
+
+priv struct Cut {
+    end: u64
+    keep: str = ""
+}
+
+/// `# Title` at a line start: the marker and the space around it.
+priv fn heading_start(s: str, p: u64) -> Option<Cut> {
+    if p > 0 && s.byte(p - 1) != '\n' { return .None }
+    let (hash, _) = space_run(s, p)
+    let j: u64 = hash
+    while at(s, j) == '#' { j += 1 }
+    if j == hash || j - hash > 6 || !is_space(at(s, j)) { return .None }
+    let (end, _) = space_run(s, j)
+    .Some(Cut { end, keep: if at(s, p) == '\n' { "\n" } else { "" } })
+}
+
+/// Closing `#`s and blank space before a line end.
+priv fn line_tail(s: str, p: u64) -> Option<Cut> {
+    let a: u64 = p
+    while at(s, a) == ' ' { a += 1 }
+    let broke: bool = at(s, a) == '\n'
+    let first: str = if broke { "\n" } else { "" }
+    let b: u64 = if broke { a + 1 } else { a }
+    let (c, last) = space_run(s, b)
+    let d: u64 = c
+    while at(s, d) == '#' { d += 1 }
+    let e: u64 = d
+    while at(s, e) == ' ' { e += 1 }
+    if e == s.len() { return .Some(Cut { end: e, keep: first }) }
+    if d > c {
+        let nl: bool = at(s, e) == '\n'
+        let (h, inner) = space_run(s, if nl { e + 1 } else { e })
+        let both: str = if nl { "$first\n" } else { first.clone() }
+        if h == s.len() { return .Some(Cut { end: h, keep: both }) }
+        if inner is .Some(q) { return .Some(Cut { end: q, keep: both }) }
+        if nl { return .Some(Cut { end: e, keep: first }) }
+    }
+    if last is .Some(q) { return .Some(Cut { end: q, keep: first }) }
+    if broke { .Some(Cut { end: a }) } else { .None }
+}
+
+priv fn strip_headings(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    while i <= s.len() {
+        // Only these can start a cut, so everything else is copied in one run.
+        let c: u8 = at(s, i)
+        if i < s.len() && c != '#' && !is_space(c) {
+            i += 1
+            continue
+        }
+        let cut: Option<Cut> = if heading_start(s, i) is .Some(h) { .Some(Cut { end: h.end, keep: h.keep.clone() }) } else { line_tail(s, i) }
+        let .Some(hit) = cut else {
+            i += 1
+            continue
+        }
+        out.push(s[kept..i])
+        out.push(hit.keep)
+        kept = hit.end
+        i = if hit.end > i { hit.end } else { i + 1 }
+    }
+    out.push(s[kept..])
+    out
+}
+
+/// The end of the emphasised text that starts at `from`, closed by the `n` markers at `p`.
+priv fn emphasis_end(s: str, p: u64, n: u64) -> Option<u64> {
+    let from: u64 = p + n
+    if from >= s.len() || is_space(s.byte(from)) { return .None }
+    let x: u64 = from + 1
+    while x < s.len() && s.byte(x) >= 0x80 && s.byte(x) < 0xC0 { x += 1 }
+    while x < s.len() {
+        if !is_space(s.byte(x)) && std.text.matches_at(s, x + 1, s[p..from]) { return .Some(x + 1) }
+        if std.text.matches_at(s, x, s[p..from]) { return .Some(x) }
+        if s.byte(x) == '\n' { return .None }
+        x += 1
+    }
+    .None
+}
+
+priv fn strip_emphasis(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    while i < s.len() {
+        let run: u64 = 0
+        while run < 3 && (at(s, i + run) == '*' || at(s, i + run) == '_') { run += 1 }
+        let hit: Option<(u64, u64)> = .None
+        while run > 0 && hit.is_none() {
+            if emphasis_end(s, i, run) is .Some(end) { hit = .Some((run, end)) }
+            run -= 1
+        }
+        if hit is .Some(h) {
+            out.push(s[kept..i])
+            out.push(s[i + h.0..h.1])
+            i = h.1 + h.0
+            kept = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(s[kept..])
+    out
+}
+
+/// Drops the fences of a code span on one line.
+priv fn strip_code(s: str, fenced: bool) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let kept: u64 = 0
+    loop {
+        let open: u64 = s.find_from(if fenced { "```" } else { "`" }, i) ?? break
+        let end: u64 = line_end(s, open)
+        let n: u64 = 1
+        if fenced { while at(s, open + n) == '`' { n += 1 } }
+        let hit: Option<(u64, u64)> = .None
+        let least: u64 = if fenced { 3 } else { 1 }
+        while n >= least && hit.is_none() {
+            let x: u64 = if fenced { open + n } else { open + 2 }
+            while x + n <= end && hit.is_none() {
+                if std.text.matches_at(s, x, s[open..open + n]) { hit = .Some((n, x)) }
+                x += 1
+            }
+            n -= 1
+        }
+        if hit is .Some(h) {
+            out.push(s[kept..open])
+            out.push(s[open + h.0..h.1])
+            i = h.1 + h.0
+            kept = i
+        } else {
+            i = open + 1
+        }
+    }
+    out.push(s[kept..])
+    out
+}
+
+priv fn squeeze_newlines(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let run: u64 = 0
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        run = if c == '\n' { run + 1 } else { 0 }
+        if run <= 2 { out.push_byte(c) }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn markdown(text: str) -> str {
+    let s: str = strip_setext(strip_html(prepare(text)))
+    s = strip_last_reference(strip_footnotes(s))
+    s = strip_links(strip_links(s, true), false)
+    s = strip_only_reference(strip_quote(move s))
+    s = strip_headings(s)
+    s = strip_emphasis(strip_emphasis(s))
+    s = strip_code(strip_code(s, true), false)
+    squeeze_newlines(s).replace("[[", "\\[[")
+}
+
+/// The changelog as plain text. A format Wago adds later is passed on as it is.
+pub fn plain(c: companion.model.Changelog) -> str {
+    match c.format {
+        "bbcode" => bbcode(c.text)
+        "markdown" => markdown(c.text)
+        _ => prepare(c.text)
+    }
+}

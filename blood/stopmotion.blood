@@ -1,0 +1,302 @@
+/// Turns a GIF into a stop motion texture and the aura that plays it.
+namespace companion.stopmotion
+
+/// The aura as AceSerializer writes it, with `@ID@`, `@UID@` and `@TEX@` left open.
+const TEMPLATE: str = r"^1^T^Sd^T^SxOffset^N0^SyOffset^N0^SforegroundColor^T^S0^N1^S1^N1^S2^N1^S3^N1^t^SdesaturateBackground^b^SanimationType^Sloop^SsameTexture^B^SstartPercent^N0^Sactions^T^Sstart^T^t^Sinit^T^t^Sfinish^T^t^t^ScustomForegroundRows^N16^SframeRate^N15^SinternalVersion^N51^Sanimation^T^Sstart^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^Smain^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^Sfinish^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^t^ScustomForegroundFileHeight^N0^ScustomBackgroundRows^N16^ScustomForegroundFileWidth^N0^Srotation^N0^SsubRegions^T^S0^T^Stype^Ssubbackground^t^t^Sheight^N128^Srotate^B^Sload^T^Ssize^T^Smulti^T^t^t^Sspec^T^Smulti^T^t^t^Sclass^T^Smulti^T^t^t^Stalent^T^Smulti^T^t^t^t^SendPercent^N1^SbackgroundTexture^S@TEX@^ScustomBackgroundColumns^N16^SforegroundTexture^S@TEX@^SbackgroundPercent^N1^SselfPoint^SCENTER^Smirror^b^SbackgroundColor^T^S0^N0.5^S1^N0.5^S2^N0.5^S3^N0.5^t^SregionType^Sstopmotion^Sdiscrete_rotation^N0^SblendMode^SBLEND^SanchorPoint^SCENTER^SanchorFrameType^SSCREEN^ScustomForegroundColumns^N16^Sconfig^T^t^ScustomForegroundFrames^N0^ScustomForegroundFrameWidth^N0^ShideBackground^B^ScustomBackgroundFrames^N0^Sid^S@ID@^Suid^S@UID@^ScustomForegroundFrameHeight^N0^SframeStrata^N1^Swidth^N128^SauthorOptions^T^t^Sinverse^b^SdesaturateForeground^b^Sconditions^T^t^Sinformation^T^t^Striggers^T^S1^T^Strigger^T^Stype^Sunit^Suse_absorbHealMode^B^SsubeventSuffix^S_CAST_START^Suse_absorbMode^B^Sevent^SConditions^SsubeventPrefix^SSPELL^SspellIds^T^t^Suse_alwaystrue^B^Suse_unit^B^Snames^T^t^Sunit^Splayer^SdebuffType^SHELPFUL^t^Suntrigger^T^t^t^SactiveTriggerMode^N-10^t^t^Sm^Sd^Ss^SWA-Companion^Sv^N1421^t^^"
+
+/// The largest texture WoW gets, in KiB.
+pub const MAX_KIB: u64 = 16_384
+
+/// GIF files beyond this are refused before they are read.
+pub const MAX_BYTES: u64 = 104_857_600
+
+const CAPS: image.Caps = image.Caps { max_pixels: 16_777_216, max_chunks: 65_536 }
+
+const MAX_FRAMES: u64 = 4096
+
+/// 6-bit digits of WeakAuras' import strings.
+const DIGITS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789()"
+
+pub struct Unusable { pub reason: str }
+
+@derive(Copy, Eq)
+pub struct Choices {
+    pub scaling: f64 = 1.0
+    /// Draw each frame over the ones before it.
+    pub coalesce: bool = false
+    pub skip: bool = false
+    pub skip_every: u64 = 2
+}
+
+@derive(Eq)
+pub struct Gif {
+    pub name: str
+    pub w: u64
+    pub h: u64
+    pub frames: u64
+}
+
+/// The grid of a texture: how many frames, how they are laid out and how large the file gets.
+@derive(Copy, Eq, Show)
+pub struct Grid {
+    pub cols: u64
+    pub rows: u64
+    pub frames: u64
+    pub frame_w: u64
+    pub frame_h: u64
+    pub w: u64
+    pub h: u64
+    pub kib: u64
+}
+
+priv fn next_pow2(n: u64) -> u64 {
+    let p: u64 = 1
+    while p < n { p *= 2 }
+    p
+}
+
+priv fn rounded(n: u64, scaling: f64) -> u64 { std.num.max((n.to_f64() * scaling + 0.5).floor().to_u64(), 1) }
+
+/// The column count that gives the smallest texture, and the squarest one among equals.
+priv fn best_cols(w: u64, h: u64, count: u64) -> u64 {
+    let best: u64 = 1
+    let best_size: u64 = 0xFFFF_FFFF_FFFF
+    let best_ratio: f64 = 1e300
+    for cols in 1..count + 1 {
+        let tw: u64 = next_pow2(cols * w)
+        let th: u64 = next_pow2((count + cols - 1) / cols * h)
+        let ratio: f64 = (tw.to_f64() / th.to_f64() - 1.0).abs()
+        if tw * th <= best_size && ratio < best_ratio {
+            best_ratio = ratio
+            best_size = tw * th
+            best = cols
+        }
+    }
+    best
+}
+
+pub fn grid(g: Gif, c: Choices) -> Grid {
+    let dropped: u64 = if c.skip { (g.frames + c.skip_every - 1) / c.skip_every } else { 0 }
+    let frames: u64 = g.frames - dropped
+    let frame_w: u64 = rounded(g.w, c.scaling)
+    let frame_h: u64 = rounded(g.h, c.scaling)
+    let cols: u64 = best_cols(frame_w, frame_h, frames)
+    let rows: u64 = (frames + cols - 1) / cols
+    let w: u64 = next_pow2(frame_w * cols)
+    let h: u64 = next_pow2(frame_h * rows)
+    Grid { cols, rows, frames, frame_w, frame_h, w, h, kib: (w * h * 4 + 512) / 1024 }
+}
+
+/// The largest scaling, in steps of one percent, whose texture still fits.
+pub fn fitting_scale(g: Gif, c: Choices) -> f64 {
+    for down in 0..100 {
+        let scaling: f64 = (100 - down).to_f64() / 100.0
+        if grid(g, Choices { scaling, ..c }).kib <= MAX_KIB { return scaling }
+    }
+    0.01
+}
+
+priv fn refused(e: image.Error) -> Unusable {
+    match e {
+        .PixelLimit { w, h } => Unusable { reason: "The GIF is too large (${w}x$h)" }
+        _ => Unusable { reason: "This is not a GIF the Companion can read" }
+    }
+}
+
+/// Counts the frames and reads the size. `name` is the file's name.
+pub fn inspect(name: str, data: [u8]) -> Gif fails { Unusable } {
+    let r = image.gif_open(data, CAPS) catch { e => fail refused(e) }
+    let frames: u64 = 0
+    while (image.gif_next(data, mut r) catch { e => fail refused(e) }).is_some() {
+        frames += 1
+        if frames > MAX_FRAMES { fail Unusable { reason: "The GIF has more than $MAX_FRAMES frames" } }
+    }
+    if frames == 0 { fail Unusable { reason: "The GIF has no frames" } }
+    Gif { name: name.clone(), w: r.frame().w.to_u64(), h: r.frame().h.to_u64(), frames }
+}
+
+/// Draws `top` over `under`, both straight RGBA of the same size.
+priv fn over(mut under: Vec<u8>, top: [u8]) {
+    let i: u64 = 0
+    while i + 3 < std.num.min(under.len(), top.len()) {
+        let a: u64 = top[i + 3].to_u64()
+        let b: u64 = under[i + 3].to_u64()
+        // Alphas in units of 1/255², so nothing is rounded before the end.
+        let below: u64 = b * (255 - a)
+        let sum: u64 = a * 255 + below
+        if sum > 0 {
+            for k in 0..3 {
+                let mix: u64 = top[i + k].to_u64() * a * 255 + under[i + k].to_u64() * below
+                under[i + k] = ((mix + sum / 2) / sum).to_u8()
+            }
+        }
+        under[i + 3] = ((sum + 127) / 255).to_u8()
+        i += 4
+    }
+}
+
+/// All frames on one texture, as straight RGBA.
+pub fn sheet(data: [u8], g: Gif, c: Choices) -> image.Image fails { Unusable } {
+    let to: Grid = grid(g, c)
+    if to.kib > MAX_KIB { fail Unusable { reason: "The texture would be larger than 16 MB" } }
+    if to.frames == 0 { fail Unusable { reason: "No frames are left" } }
+    let out: Vec<u8> = Vec.filled(to.w * to.h * 4, 0)
+    let r = image.gif_open(data, CAPS) catch { e => fail refused(e) }
+    let before: Vec<u8> = []
+    let placed: u64 = 0
+    for i in 0..g.frames {
+        if (image.gif_next(data, mut r) catch { e => fail refused(e) }).is_none() { break }
+        let dropped: bool = c.skip && i % c.skip_every == 0
+        // A dropped frame still counts when the later ones are drawn over it.
+        if dropped && !c.coalesce { continue }
+        let small: image.Image = image.resample(r.frame(), to.frame_w.to_u32(), to.frame_h.to_u32(), .Lanczos) catch { e => fail refused(e) }
+        let pixels: Vec<u8> = std.mem.take(mut small.pixels)
+        if c.coalesce {
+            if i > 0 {
+                over(mut before, pixels)
+                pixels = before.clone()
+            } else { before = pixels.clone() }
+        }
+        if dropped { continue }
+        if placed == to.frames { break }
+        let left: u64 = placed % to.cols * to.frame_w
+        let top: u64 = placed / to.cols * to.frame_h
+        let run: u64 = to.frame_w * 4
+        for y in 0..to.frame_h {
+            out.copy_from_slice(((top + y) * to.w + left) * 4, pixels, y * run, run)
+        }
+        placed += 1
+    }
+    image.Image { w: to.w.to_u32(), h: to.h.to_u32(), pixels: out }
+}
+
+/// An uncompressed 32-bit TGA, bottom row first, as WoW reads it.
+pub fn tga(source: view image.Image) -> Vec<u8> {
+    let w: u64 = source.w.to_u64()
+    let h: u64 = source.h.to_u64()
+    let out: Vec<u8> = Vec.filled(18 + w * h * 4, 0)
+    out[2] = 2
+    out[12] = (w & 255).to_u8()
+    out[13] = (w >> 8).to_u8()
+    out[14] = (h & 255).to_u8()
+    out[15] = (h >> 8).to_u8()
+    out[16] = 32
+    for y in 0..h {
+        for x in 0..w {
+            let from: u64 = ((h - 1 - y) * w + x) * 4
+            let to: u64 = 18 + (y * w + x) * 4
+            out[to] = source.pixels[from + 2]
+            out[to + 1] = source.pixels[from + 1]
+            out[to + 2] = source.pixels[from]
+            out[to + 3] = source.pixels[from + 3]
+        }
+    }
+    out
+}
+
+/// `cat.x4y12f45w498h280W2048H4096.tga`: WeakAuras reads the grid from the name.
+pub fn file_name(g: Gif, to: Grid) -> str {
+    let dot: u64 = g.name.rfind(".") ?? g.name.len()
+    let stem: str = if dot == 0 { g.name.clone() } else { g.name[..dot].clone() }
+    "$stem.x${to.rows}y${to.cols}f${to.frames}w${to.frame_w}h${to.frame_h}W${to.w}H${to.h}.tga"
+}
+
+/// The name of an animation in WoW's menu, or `.None` for a file the Companion didn't make.
+///
+/// It undoes [[file_name]]. Files from the Electron app can have ` GIF` after the name.
+pub fn animation_title(file: str) -> Option<str> {
+    let from: u64 = 0
+    loop {
+        let dot: u64 = file.find_from(".x", from) ?? return .None
+        if is_grid_suffix(file, dot + 1) {
+            let end: u64 = if dot >= 4 && file[..dot].ends_with(" GIF") { dot - 4 } else { dot }
+            return .Some(file[..end].clone())
+        }
+        from = dot + 1
+    }
+}
+
+priv fn is_grid_suffix(file: str, from: u64) -> bool {
+    let i: u64 = from
+    let marks: str = "xyfwhWH"
+    for m in 0..marks.len() {
+        if i >= file.len() || file.byte(i) != marks.byte(m) { return false }
+        i += 1
+        let digits: u64 = i
+        while i < file.len() && std.text.is_ascii_digit(file.byte(i)) { i += 1 }
+        if i == digits { return false }
+    }
+    file[i..] == ".tga"
+}
+
+/// Escapes text for AceSerializer, which reserves `^`, `~` and whitespace.
+priv fn ace(text: str) -> str {
+    let ascii: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 128 { ascii.push_char(c) } else { ascii.push("?") }
+    }
+    ascii.replace("~", "~|").replace("^", "~}").replace(" ", "~`")
+}
+
+/// Six bits per character, lowest bits first.
+pub fn encode(bytes: [u8]) -> str {
+    let out: str = ""
+    let cache: u32 = 0
+    let bits: u32 = 0
+    for b in bytes {
+        cache |= b.to_u32() << bits
+        bits += 8
+        while bits >= 6 {
+            let d: u64 = (cache & 63).to_u64()
+            out.push(DIGITS[d..d + 1])
+            cache >>= 6
+            bits -= 6
+        }
+    }
+    if bits > 0 {
+        let d: u64 = (cache & 63).to_u64()
+        out.push(DIGITS[d..d + 1])
+    }
+    out
+}
+
+/// A random id like the ones WeakAuras gives its auras.
+pub fn unique_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out: str = ""
+    for b in std.sys.Random.bytes(11)? {
+        let d: u64 = (b & 63).to_u64()
+        out.push(DIGITS[d..d + 1])
+    }
+    out
+}
+
+/// What the import string holds before it is compressed.
+priv fn serialized(name: str, texture: str, uid: str) -> str {
+    TEMPLATE.replace("@UID@", ace(uid)).replace("@TEX@", ace("Interface\\AddOns\\WeakAurasCompanion\\animations\\$texture")).replace("@ID@", ace("StopMotion $name"))
+}
+
+/// The aura that plays the texture, ready for the "Ready To Install" list.
+pub fn aura(g: Gif, texture: str, uid: str) -> companion.model.Aura {
+    let packed: Vec<u8> = std.compress.deflate.deflate_level(std.bytes.of_str(serialized(g.name, texture, uid)), 9)
+    let slug: str = "StopMotion ${g.name}"
+    companion.model.Aura { addon: .WeakAuras, slug: slug.clone(), name: slug, author: "WeakAuras Companion", wago_version: .Some(1), wago_semver: "1.0.0", encoded: .Some("!WA:1!${encode(packed)}") }
+}
+
+pub struct Made {
+    pub path: str
+    pub sheet: image.Image
+    pub aura: companion.model.Aura
+}
+
+/// Converts the GIF and saves the texture in the Companion's addon.
+pub fn make(root: str, version: str, data: [u8], g: Gif, c: Choices) -> Made needs { std.sys.Fs, std.sys.Random } fails { Unusable, std.sys.IoError, companion.addon.NoAddonsFolder } {
+    let picture: image.Image = sheet(data, g, c)?
+    let dir: str = std.path.join(companion.addon.folder(root, version)?, companion.addon.ANIMATIONS)
+    std.sys.Fs.make_dir_all(dir)?
+    let name: str = file_name(g, grid(g, c))
+    let path: str = std.path.join(dir, name)
+    std.sys.Fs.write_atomic(path, tga(picture))?
+    let uid: str = unique_id() catch { std.os.Errno { .. } => fail Unusable { reason: "The system gave no random numbers" } }
+    Made { path, sheet: picture, aura: aura(g, name, uid) }
+}

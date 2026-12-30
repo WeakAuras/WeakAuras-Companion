@@ -1,0 +1,50 @@
+/// Looks for a newer Companion on GitHub. Installing it is left to the user.
+namespace companion.updater
+
+const RELEASES: str = "https://api.github.com/repos/WeakAuras/WeakAuras-Companion/releases?per_page=20"
+
+@derive(Eq)
+pub enum State {
+    Idle
+    Checking
+    Current
+    Available { version: str }
+    Failed
+}
+
+/// Where a release can be downloaded. Only what reads as a version gets here.
+pub fn page(version: str) -> str { "https://github.com/WeakAuras/WeakAuras-Companion/releases/tag/v$version" }
+
+priv fn plain(tag: str) -> str { std.text.strip_prefix(tag, "v") ?? tag.clone() }
+
+/// True when `a` is a later version than `b`. False when either can't be read.
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = (try semver.Version.parse(plain(a))).ok() ?? return false
+    let y = (try semver.Version.parse(plain(b))).ok() ?? return false
+    x.cmp_precedence(y) is .Greater
+}
+
+/// The newest release in GitHub's answer, leaving out drafts, and pre-releases unless `beta` is set.
+pub fn newest(body: [u8], beta: bool) -> Option<str> fails { std.json.Bad } {
+    let best: Option<str> = .None
+    let top = std.json.Cursor.new(body)
+    while top.next_elem()? is .Some(e) {
+        if e.field("draft")?.as_bool()? { continue }
+        if e.field("prerelease")?.as_bool()? && !beta { continue }
+        let version: str = plain(e.field("tag_name")?.as_str()?)
+        // There is no lower version than this. A tag that isn't a version is never newer.
+        if is_newer(version, best ?? "0.0.0-0") { best = .Some(version) }
+    }
+    best
+}
+
+pub fn check(have: str, beta: bool) -> State needs { companion.net.Http } {
+    let r = companion.net.Request { url: RELEASES.clone(), max_bytes: 8_388_608 }
+    r.headers.push(("User-Agent", "WeakAuras-Companion"))
+    r.headers.push(("Accept", "application/vnd.github+json"))
+    let got = companion.net.Http.send(r) catch { companion.net.Unreachable { .. } => return .Failed }
+    if got.status != 200 { return .Failed }
+    let found = newest(got.body, beta) catch { std.json.Bad { .. } => return .Failed }
+    if found is .Some(version) && is_newer(version, have) { return .Available { version } }
+    .Current
+}

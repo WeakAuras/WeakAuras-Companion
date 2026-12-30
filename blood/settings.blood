@@ -1,0 +1,168 @@
+/// What the Companion remembers between runs.
+///
+/// `settings.json` holds the user's choices and `cache.json` what the last sync found. Both live in a
+/// folder of their own, apart from the Electron version's, which is only ever read.
+namespace companion.settings
+
+@derive(Eq, std.Json)
+pub struct Settings {
+    pub wow_path: str = ""
+    /// The selected WoW version's folder, such as `_retail_`.
+    pub version: str = ""
+    /// The account last selected in each version.
+    pub accounts: Map<str, str> = Map.new()
+    pub wago_username: str = ""
+    pub wago_api_key: str = ""
+    pub ignore_own_auras: bool = true
+    pub start_minimized: bool = false
+    pub notify: bool = false
+    pub lang: str = "en"
+    pub beta: bool = false
+    pub backup: bool = true
+    /// Empty means the default folder.
+    pub backup_path: str = ""
+    pub backup_max_mb: u64 = 100
+}
+
+/// The choices for `backup_max_mb`.
+pub const BACKUP_SIZES: [u64; 3] = [50, 100, 500]
+
+pub fn Settings.account(s: Settings) -> str { s.accounts.get_cloned(s.version) ?? "" }
+
+/// The author whose auras are left out: the user, if they want that. Empty means nobody.
+pub fn Settings.skipped_author(s: Settings) -> str { if s.ignore_own_auras { s.wago_username.clone() } else { "" } }
+
+/// Wago's keys are 64 letters, digits or underscores. An empty key is fine too.
+pub fn valid_api_key(key: str) -> bool {
+    if key.is_empty() { return true }
+    if key.len() != 64 { return false }
+    for i in 0..key.len() {
+        let c: u8 = key.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    true
+}
+
+/// The auras of one account, as of its last sync.
+@derive(Eq, std.Json)
+pub struct Shelf {
+    pub version: str
+    pub account: str
+    pub auras: Vec<companion.model.Aura> = []
+    pub updated_ms: i64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct Cache {
+    pub shelves: Vec<Shelf> = []
+    pub backups: Vec<companion.backup.Mark> = []
+}
+
+pub fn Cache.shelf(c: Cache, version: str, account: str) -> Option<view Shelf> from { c } {
+    for i in 0..c.shelves.len() { if c.shelves[i].version == version && c.shelves[i].account == account { return .Some(c.shelves[i]) } }
+    .None
+}
+
+pub fn Cache.put(mut c: Cache, move shelf: Shelf) {
+    for i in 0..c.shelves.len() {
+        if c.shelves[i].version == shelf.version && c.shelves[i].account == shelf.account {
+            c.shelves[i] = shelf
+            return
+        }
+    }
+    c.shelves.push(shelf)
+}
+
+/// The folder for the Companion's own files. `WA_COMPANION_HOME` moves it, for tests and portable use.
+pub fn home() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("WA_COMPANION_HOME") is .Some(dir) { return .Some(dir) }
+    .Some(std.path.join(app_data()?, "weakauras-companion-blood"))
+}
+
+/// Where apps keep their data on this system.
+pub fn app_data() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows { return std.sys.Env.var_non_empty("APPDATA") }
+    let user: str = std.sys.Env.var_non_empty("HOME") ?? return .None
+    if std.os.target() is .MacOs { return .Some("$user/Library/Application Support") }
+    .Some(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$user/.config")
+}
+
+pub fn default_backup_dir(home: str) -> str { std.path.join(home, "WeakAurasData-Backup") }
+
+/// `.None` when there is no file yet. One that can't be read is set aside, never overwritten.
+priv fn read<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = (try std.sys.Fs.read(path)).ok() ?? return .None
+    let got: T = std.json.decode_bytes(bytes) catch { std.json.Bad { .. } => {
+        std.sys.Fs.rename(path, "$path.broken") catch { std.sys.IoError { .. } => {} }
+        return .None
+    } }
+    .Some(got)
+}
+
+pub fn load(home: str) -> Option<Settings> needs { std.sys.Fs } { read(std.path.join(home, "settings.json")) }
+
+pub fn save(home: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "settings.json"), std.json.encode_pretty(s))?
+}
+
+pub fn load_cache(home: str) -> Cache needs { std.sys.Fs } { read<Cache>(std.path.join(home, "cache.json")) ?? Cache {} }
+
+pub fn save_cache(home: str, c: Cache) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "cache.json"), std.json.encode(c))?
+}
+
+/// Reads the settings out of the Electron version's `config.json`, where they are JSON inside a JSON string.
+pub fn from_electron(bytes: [u8]) -> Settings fails { std.json.Bad } {
+    let inner: str = std.json.Cursor.new(bytes).field("configStore")?.as_str()?
+    let c = std.json.Cursor.new(std.bytes.of_str(inner))
+    let s: Settings = Settings {}
+    if c.get_field("wowpath")? is .Some(w) {
+        if companion.json.flag(w, "validated", false)? {
+            s.wow_path = companion.json.text(w, "value")?
+            s.version = companion.json.text(w, "version")?
+        }
+        if w.get_field("versions")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(v) {
+                let name: str = companion.json.text(v, "name")?
+                let account: str = companion.json.text(v, "account")?
+                if !name.is_empty() && !account.is_empty() { s.accounts.insert(name, account) }
+            }
+        }
+    }
+    s.wago_username = companion.json.text(c, "wagoUsername")?
+    let key: str = companion.json.text(c, "wagoApiKey")?
+    if valid_api_key(key) { s.wago_api_key = key }
+    s.ignore_own_auras = companion.json.flag(c, "ignoreOwnAuras", true)?
+    s.start_minimized = companion.json.flag(c, "startminimize", false)?
+    s.notify = companion.json.flag(c, "notify", false)?
+    s.beta = companion.json.flag(c, "beta", false)?
+    let lang: str = companion.json.text(c, "lang")?
+    if !lang.is_empty() { s.lang = lang }
+    if c.get_field("backup")? is .Some(b) {
+        s.backup = companion.json.flag(b, "active", true)?
+        let path: str = companion.json.text(b, "path")?
+        // The old default folder stays with the old app; anything else was the user's choice.
+        if path != companion.json.text(b, "defaultBackupPath")? { s.backup_path = path }
+        if b.get_field("maxSize")? is .Some(m) {
+            let mb: str = if m.kind()? == std.json.Kind.Number { "${m.as_f64()?.to_i64()}" } else { m.as_str()? }
+            s.backup_max_mb = match mb {
+                "50" => 50
+                "500" => 500
+                _ => 100
+            }
+        }
+    }
+    s
+}
+
+/// The Electron version's settings, if it was ever used here.
+pub fn import(app_data: str) -> Option<Settings> needs { std.sys.Fs } {
+    for folder in ["weakauras-companion", "WeakAuras Companion"] {
+        let bytes: Vec<u8> = (try std.sys.Fs.read(std.path.join(std.path.join(app_data, folder), "config.json"))).ok() ?? continue
+        if (try from_electron(bytes)).ok() is .Some(s) { return .Some(s) }
+    }
+    .None
+}

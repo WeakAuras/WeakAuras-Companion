@@ -1,0 +1,93 @@
+namespace companion.model
+
+/// The two WoW addons the Companion keeps up to date.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Addon {
+    WeakAuras
+    Plater
+}
+
+pub const Addon.ALL: [Addon; 2] = [.WeakAuras, .Plater]
+
+/// The folder, saved variables file and data.lua table name.
+pub fn Addon.title(a: Addon) -> str {
+    match a {
+        .WeakAuras => "WeakAuras"
+        .Plater => "Plater"
+    }
+}
+
+/// What a Plater entry is. WeakAuras entries have no kind.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind {
+    Aura
+    Script
+    Mod
+    Profile
+}
+
+/// The label of the "Type" column.
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Aura => ""
+        .Script => "Plater-Script"
+        .Mod => "Plater-Mod"
+        .Profile => "Plater-Profile"
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct Changelog {
+    pub format: str = ""
+    pub text: str = ""
+}
+
+/// One entry found in a saved variables file, before Wago is asked about it.
+@derive(Eq)
+pub struct Found {
+    pub addon: Addon
+    pub kind: Kind = .Aura
+    pub slug: str
+    pub id: str = ""
+    pub version: Option<i64> = .Some(0)
+    pub semver: str = ""
+    pub ignored: bool = false
+}
+
+/// One Wago slug as the Companion knows it. Several ids can share a slug.
+@derive(Eq, std.Json)
+pub struct Aura {
+    pub addon: Addon
+    pub kind: Kind = .Aura
+    pub slug: str
+    pub ids: Vec<str> = []
+    /// `.None` when the file holds a version that is not a number.
+    pub version: Option<i64> = .None
+    pub semver: str = ""
+    pub ignored: bool = false
+    pub name: str = ""
+    pub author: str = ""
+    pub wago_id: str = ""
+    pub wago_version: Option<i64> = .None
+    pub wago_semver: str = ""
+    pub changelog: Option<Changelog> = .None
+    /// Milliseconds since the Unix epoch; 0 when Wago gave no date.
+    pub modified_ms: i64 = 0
+    pub encoded: Option<str> = .None
+}
+
+/// Nobody goes by the empty name.
+pub fn Aura.is_by(a: Aura, name: str) -> bool { !name.is_empty() && a.author == name }
+
+/// True when Wago has a newer version than the one in the saved variables.
+pub fn Aura.is_outdated(a: Aura) -> bool {
+    let .Some(have) = a.version else { return false }
+    let .Some(latest) = a.wago_version else { return false }
+    latest > have
+}
+
+/// The name to show: Wago's, or the one from the saved variables.
+pub fn Aura.display_name(a: Aura) -> str {
+    if !a.name.is_empty() { return a.name.clone() }
+    a.ids.get_cloned(0) ?? a.slug.clone()
+}

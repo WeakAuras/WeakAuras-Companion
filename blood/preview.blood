@@ -1,0 +1,106 @@
+/// Draws the pages with made-up data into PNG files, to look at them without a game or a network.
+///
+///     blood build companion.preview.main -o preview && ./preview <folder>
+namespace companion.preview
+
+priv fn aura(move slug: str, move name: str, move author: str, have: i64, latest: i64, ignored: bool) -> companion.model.Aura { companion.model.Aura { addon: .WeakAuras, slug: slug.clone(), name: name.clone(), ids: [name, "Icon", "Bar"], author, version: .Some(have), semver: "1.0.$have", wago_version: .Some(latest), wago_semver: "1.0.$latest", wago_id: slug, ignored, modified_ms: 1_700_000_000_000, changelog: .Some(companion.model.Changelog { text: "Fixed the timers for the last boss.", format: "markdown" }) } }
+
+priv fn sample() -> companion.app.State {
+    let s = companion.app.State { native: true, scanned: true, klipy_key: "sample", now_ms: 1_700_600_000_000 }
+    let settings = companion.settings.Settings { wow_path: "C:/Games/World of Warcraft", version: "_retail_", wago_username: "Somebody", wago_api_key: "" }
+    settings.accounts.insert("_retail_", "PLAYERONE")
+    s.settings = settings
+    s.wow_draft = "C:\\Games\\World of Warcraft"
+    s.user_draft = "Somebody"
+    s.backup_draft = "C:\\Users\\player\\Backups"
+    s.settings.backup_path = "C:/Users/player/Backups"
+    s.games = [companion.worker.Game { name: "_retail_", accounts: [companion.worker.Account { name: "PLAYERONE", has_data: true }, companion.worker.Account { name: "PLAYERTWO" }], addons: [.WeakAuras, .Plater] }, companion.worker.Game { name: "_classic_era_" }]
+    let auras: Vec<companion.model.Aura> = [aura("abc", "Raid Timers", "Causese", 3, 5, false), aura("def", "A very long name for a dungeon pack that does not fit into the column at all, really", "SomebodyWithALongName", 1, 2, false), aura("ghi", "Class Bars", "Luxthos", 9, 9, false), aura("jkl", "Old Thing", "Buds", 1, 4, true)]
+    for i in 0..30 { auras.push(aura("x$i", "Aura number $i", "Author$i", 2, 2, false)) }
+    s.cache.put(companion.settings.Shelf { version: "_retail_", account: "PLAYERONE", auras, updated_ms: 1_700_599_000_000 })
+    s.relist()
+    s
+}
+
+/// A plain picture in one colour, in place of a GIF.
+priv fn swatch(i: u64) -> companion.klipy.Card {
+    let pixels: Vec<u8> = []
+    let w: u64 = 120 + i * 10
+    for _ in 0..w * 90 { pixels.append_copy([(40 + i * 15).to_u8(), 90, (220 - i * 12).to_u8(), 255]) }
+    companion.klipy.Card { hit: companion.klipy.Hit { slug: "s$i", title: "Sample $i", gif: "", thumb: "" }, w, h: 90, pixels }
+}
+
+priv fn shoot(path: str, s: companion.app.State, w: f32, h: f32) needs { ui.WindowHost, std.sys.Stdio } {
+    let scene = ui.Scene.open<companion.app.Msg>(4096, w, h)
+    let sh = ui.Window.open(w, h, "Preview", .Dark, .Headless {})
+    defer sh.close()
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("no window for $path")
+        return
+    }
+    scene.prefer(.Instant)
+    let images = companion.view.load(mut sh)
+    let cards: Vec<companion.klipy.Card> = []
+    for i in 0..s.picker.hits.len() { cards.push(swatch(i)) }
+    companion.view.show_cards(mut images, mut sh, cards)
+    if !s.movie.path.is_empty() {
+        let c = swatch(3)
+        companion.view.show_preview(mut images, mut sh, c.pixels, c.w, c.h)
+    }
+    // The second pass has the text sizes the first one asked for.
+    for _ in 0..3 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut sh, { s, mut v => companion.view.draw(s, images, mut v) })
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    if !sh.screenshot(path) { std.sys.Stdio.eprintln("no picture for $path") }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let args: Vec<str> = std.os.args()
+        if args.is_empty() { return 2 }
+        let dir: str = args[0].clone()
+
+        let main_page = sample()
+        main_page.expanded = "abc"
+        main_page.relist()
+        main_page.stash = [aura("p", "Pushed Aura", "Causese", 1, 1, false)]
+        main_page.updater = .Available { version: "9.9.9" }
+        shoot("$dir/main.png", main_page, 940.0, 720.0)
+        main_page.menu = .Version
+        shoot("$dir/menu.png", main_page, 940.0, 720.0)
+        main_page.menu = .None
+        main_page.overlay = .Ready
+        main_page.notice = "Can't read Wago answer"
+        shoot("$dir/ready.png", main_page, 940.0, 720.0)
+
+        let first = companion.app.State { native: true, scanned: true }
+        shoot("$dir/first.png", first, 940.0, 720.0)
+
+        let s = sample()
+        s.page = .Settings
+        shoot("$dir/settings.png", s, 940.0, 720.0)
+        s.settings.lang = "ru"
+        shoot("$dir/settings_ru.png", s, 940.0, 720.0)
+        s.settings.lang = "en"
+        s.page = .Help
+        shoot("$dir/help.png", s, 940.0, 1100.0)
+        s.page = .About
+        shoot("$dir/about.png", s, 940.0, 720.0)
+
+        s.page = .StopMotion
+        shoot("$dir/gif_start.png", s, 940.0, 720.0)
+        s.picker.open = true
+        for i in 0..12 { s.picker.hits.push(swatch(i).hit.clone()) }
+        s.picker.more = true
+        shoot("$dir/gif_search.png", s, 940.0, 720.0)
+        s.picker.open = false
+        s.movie.gif = .Some(companion.stopmotion.Gif { name: "Dancing Murloc.gif", w: 498, h: 280, frames: 48 })
+        s.movie.choices = companion.stopmotion.Choices { scaling: 0.8, coalesce: true, skip: true, skip_every: 3 }
+        shoot("$dir/gif_choices.png", s, 940.0, 720.0)
+        s.movie.path = "C:/Games/World of Warcraft/_retail_/Interface/AddOns/WeakAurasCompanion/animations/Dancing Murloc.x6y8f48w498h280W4096H2048.tga"
+        shoot("$dir/gif_result.png", s, 940.0, 720.0)
+        0
+    }
+}

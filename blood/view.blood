@@ -1,0 +1,687 @@
+/// What the window shows. Nothing here changes anything; every click is a message.
+namespace companion.view
+
+const ACCENT: ui.Color = ui.Color.srgb(255, 209, 0, 1.0)
+const GREEN: ui.Color = ui.Color.srgb(18, 173, 18, 1.0)
+const OK: ui.Color = ui.Color.srgb(81, 174, 66, 1.0)
+const ISSUE: ui.Color = ui.Color.srgb(255, 82, 82, 1.0)
+const TEXT: ui.Color = ui.Color.srgb(230, 230, 230, 1.0)
+const MUTED: ui.Color = ui.Color.srgb(160, 160, 160, 1.0)
+const BACK: ui.Color = ui.Color.srgb(16, 16, 16, 1.0)
+const PANEL: ui.Color = ui.Color.srgb(27, 27, 27, 1.0)
+const LINE: ui.Color = ui.Color.srgb(56, 56, 56, 1.0)
+
+/// The room around every page.
+const EDGE: f32 = 24.0
+
+pub const WEAKAURAS: str = "https://www.curseforge.com/wow/addons/weakauras-2"
+const REPORT_APP: str = "https://github.com/WeakAuras/WeakAuras-Companion/issues/new?template=bug_report.md"
+const REPORT_ADDON: str = "https://github.com/WeakAuras/WeakAuras2/issues/new"
+const DISCORD: str = "https://discord.gg/weakauras"
+
+const SOCIAL: [(str, str); 5] = [("Discord", DISCORD), ("GitHub", "https://github.com/WeakAuras/"), ("Patreon", "https://www.patreon.com/WeakAuras"), ("Bluesky", "https://bsky.app/profile/weakauras.wtf"), ("YouTube", "https://www.youtube.com/channel/UCEuzJlrsz27wUWlWn_HSEeg")]
+
+const WAGO_SOCIAL: [(str, str); 4] = [("Website", "https://wago.io/"), ("GitHub", "https://github.com/oratory/wago.io"), ("Patreon", "https://www.patreon.com/wago"), ("Bluesky", "https://bsky.app/profile/wago.io")]
+
+/// Pictures that have been handed to the window.
+pub struct Images {
+    pub logo: ui.ImageId = ui.ImageId.none()
+    pub wago: ui.ImageId = ui.ImageId.none()
+    pub help_update: ui.ImageId = ui.ImageId.none()
+    pub help_skip: ui.ImageId = ui.ImageId.none()
+    /// The finished animation, with its size.
+    pub preview: Option<(ui.ImageId, f32, f32)> = .None
+    /// The results of the GIF search, in the order of `Picker.hits`, with their sizes.
+    pub cards: Vec<(ui.ImageId, f32, f32)> = []
+}
+
+priv fn ink(mut v: ui.View<companion.app.Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }) }
+
+priv fn line(mut v: ui.View<companion.app.Msg>, key: str, text: str, color: ui.Color) {
+    let st = ink(mut v, 13.0, ui.FACE_REGULAR, color)
+    v.text(key, text, st)
+}
+
+priv fn title(mut v: ui.View<companion.app.Msg>, key: str, text: str) {
+    let st = ink(mut v, 17.0, ui.FACE_SEMIBOLD, TEXT)
+    v.text(key, text, st)
+}
+
+priv fn link(mut v: ui.View<companion.app.Msg>, key: str, text: str, move msg: companion.app.Msg) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ACCENT), hover_color: .Some(TEXT), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 2.0) })
+    v.button_styled(key, text, st, move msg)
+}
+
+/// A button in the app's colours: filled for the main thing to do, outlined for the rest.
+priv fn button(mut v: ui.View<companion.app.Msg>, key: str, text: str, main: bool, move msg: companion.app.Msg) {
+    let bg: ui.Color = if main { ACCENT } else { PANEL }
+    let fg: ui.Color = if main { BACK } else { TEXT }
+    let hover: ui.Color = if main { ui.Color.srgb(255, 224, 92, 1.0) } else { LINE }
+    let edge: ui.Color = if main { ACCENT } else { LINE }
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(fg), bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover), border: .Some(edge), border_w: 1.0, radius: 5.0, pad: ui.Insets.xy(14.0, 7.0) })
+    v.button_styled(key, text, st, move msg)
+}
+
+priv fn check(mut v: ui.View<companion.app.Msg>, key: str, text: str, on: bool, move msg: companion.app.Msg) { ui.kit.checkbox(mut v, key, text, if on { .Checked } else { .Unchecked }, move msg, .Dark) }
+
+priv fn field(mut v: ui.View<companion.app.Msg>, key: str, label: str, value: str, w: ui.Sizing, enter: companion.app.Msg, send: (move str) -> companion.app.Msg) {
+    // An empty field shows its label in the text's place.
+    let st = v.style(ui.Style { bg: .Some(PANEL), border: .Some(LINE), border_w: 1.0, radius: 5.0, color: .Some(if value.is_empty() { MUTED } else { TEXT }), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+    v.field(key, label, value, ui.FieldSpec { w, h: .Fixed { pt: 32.0 }, style: st }, send)
+    v.on_key(.Enter, ui.Mods {}, enter.clone())
+}
+
+// ---- header and footer
+
+priv fn header(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets { left: EDGE, right: EDGE, top: 14.0, bottom: 10.0 } })
+    v.row("header", ui.Box { style: bar, align: .Center, gap: 6.0 }) { mut v =>
+        v.image("logo", ui.Size { w: 120.0, h: 45.0 }, images.logo)
+        let name = ink(mut v, 20.0, ui.FACE_LIGHT, TEXT)
+        v.text("name", s.t("app.main.companion"), name)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let tabs: [(str, str, companion.app.Page); 5] = [("main", s.t("app.menu.main"), .Main), ("stopmotion", "StopMotion", .StopMotion), ("settings", s.t("app.menu.settings"), .Settings), ("help", s.t("app.menu.help"), .Help), ("about", s.t("app.menu.about"), .About)]
+        for tab in tabs {
+            let here: bool = s.page == tab.2
+            let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { ACCENT } else { MUTED }), hover_color: .Some(TEXT), bg: .Some(if here { PANEL } else { ui.Color.clear() }), radius: 5.0, pad: ui.Insets.xy(12.0, 7.0) })
+            v.button_styled(tab.0, tab.1, st, .Go { page: tab.2 })
+        }
+    }
+}
+
+priv fn footer(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(PANEL), pad: ui.Insets.xy(EDGE, 9.0) })
+    v.row("footer", ui.Box { style: bar, align: .Center, gap: 20.0 }) { mut v =>
+        link(mut v, "get", s.t("app.footer.getweakauras"), .Url { url: WEAKAURAS })
+        link(mut v, "browse", s.t("app.footer.browsewago"), .Url { url: "https://wago.io/weakauras" })
+        link(mut v, "bug", s.t("app.footer.reportbug"), .Show { overlay: .Report })
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        if !s.stash.is_empty() { link(mut v, "ready", "${s.t("app.footer.readytoinstall")} (${s.stash.len()})", .Show { overlay: .Ready }) }
+        match s.updater {
+            .Checking => line(mut v, "updater", "…", MUTED)
+            .Available { version } => link(mut v, "updater", "${s.t("app.main.updatefound")}: v$version", .Url { url: companion.updater.page(version) })
+            _ => {}
+        }
+    }
+}
+
+// ---- main page
+
+/// A closed dropdown. Its choices open above everything else, in [[menu]].
+priv fn dropdown(mut v: ui.View<companion.app.Msg>, key: str, label: str, value: str, menu: companion.app.Menu) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        line(mut v, "label", label, MUTED)
+        let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(TEXT), bg: .Some(PANEL), hover_bg: .Some(LINE), border: .Some(LINE), border_w: 1.0, radius: 5.0, pad: ui.Insets.xy(10.0, 7.0) })
+        v.button_box("value", "$value  ▾", .Fixed { pt: MENU_W }, .Fixed { pt: 32.0 }, st, .Open { menu })
+    }
+}
+
+const MENU_W: f32 = 180.0
+
+priv fn selectors(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 4.0) })
+    v.row("selectors", ui.Box { style: pad, align: .Center, gap: 8.0, h: .Fixed { pt: 44.0 } }) { mut v =>
+        line(mut v, "addons", s.t("app.main.addons"), MUTED)
+        for a in companion.model.Addon.ALL {
+            let here: bool = s.addon == a
+            let there: bool = s.has_addon(a)
+            let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if !there { ui.Color.srgb(90, 90, 90, 1.0) } else if here { BACK } else { TEXT }), bg: .Some(if there && here { ACCENT } else { PANEL }), radius: 5.0, pad: ui.Insets.xy(12.0, 6.0) })
+            if there { v.button_styled(a.title(), a.title(), st, .PickAddon { addon: a }) } else { v.text(a.title(), a.title(), st) }
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        if s.valid() {
+            let version: str = if s.settings.version.is_empty() { s.t("app.dropdown.placeholder") } else { s.version_label(s.settings.version) }
+            dropdown(mut v, "version", s.t("app.wowpath.version"), version, .Version)
+            let account: str = s.settings.account()
+            dropdown(mut v, "account", s.t("app.wowpath.account"), if account.is_empty() { s.t("app.dropdown.placeholder") } else { account }, .Account)
+        }
+    }
+}
+
+priv fn reason(b: companion.app.Blocked) -> str {
+    match b {
+        .NoVersion => "app.refreshbutton.selectversion"
+        .NoAccount => "app.refreshbutton.selectaccount"
+        .NoAddon => "app.refreshbutton.addonNotFound"
+        .NoData => "app.refreshbutton.incorrectsv"
+    }
+}
+
+priv fn status(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 10.0) })
+    v.col("status", ui.Box { style: pad, gap: 8.0, align: .Center }) { mut v =>
+        if !s.scanned {
+            line(mut v, "wait", "…", MUTED)
+        } else if !s.valid() {
+            button(mut v, "setup", s.t("app.refreshbutton.finishsetup"), true, .Go { page: .Settings })
+        } else if s.blocked() is .Some(why) {
+            line(mut v, "issue", s.t(reason(why)), ISSUE)
+            if why == .NoAddon { link(mut v, "get", s.t("app.footer.getweakauras"), .Url { url: WEAKAURAS }) }
+        } else {
+            if s.rows.is_empty() && !s.syncing { line(mut v, "issue", s.t("app.refreshbutton.noAurasInstalled"), ISSUE) }
+            v.row("refresh", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                button(mut v, "button", s.t("app.refreshbutton.label"), true, .Refresh)
+                if s.syncing { ui.kit.spinner(mut v, "busy", 18.0, ACCENT) }
+            }
+            if s.shelf() is .Some(shelf) && s.now_ms - shelf.updated_ms > 30_000 { line(mut v, "last", "${s.t("app.refreshbutton.lastupdate")} ${companion.i18n.ago(s.settings.lang, s.now_ms - shelf.updated_ms)}", MUTED) }
+        }
+    }
+}
+
+const COL_STATUS: f32 = 130.0
+const COL_KIND: f32 = 80.0
+const COL_AUTHOR: f32 = 150.0
+const COL_VERSION: f32 = 170.0
+
+priv fn head(s: companion.app.State, mut v: ui.View<companion.app.Msg>, key: str, text: str, w: ui.Sizing, column: companion.sort.Column) {
+    let here: bool = s.order.column == column
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(if here { ACCENT } else { MUTED }), hover_color: .Some(TEXT), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 4.0) })
+    let arrow: str = if !here { "" } else if s.order.descending { "  ↑" } else { "  ↓" }
+    v.button_box(key, "$text$arrow", w, .Fixed { pt: 26.0 }, st, .SortBy { column })
+}
+
+priv fn cell(mut v: ui.View<companion.app.Msg>, key: str, text: str, w: ui.Sizing, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, face), color: .Some(color) })
+    v.text_box(key, text, w, .Fixed { pt: 20.0 }, st)
+}
+
+priv fn aura_row(s: companion.app.State, images: Images, r: companion.app.Row, i: u64, kinds: bool, mut v: ui.View<companion.app.Msg>) {
+    let open: bool = !r.slug.is_empty() && s.expanded == r.slug
+    let wrap = v.style(ui.Style { bg: .Some(if open { PANEL } else { ui.Color.clear() }), radius: 5.0 })
+    v.col_ix(i, ui.Box { style: wrap }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+        v.row("line", ui.Box { style: pad, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            if r.from_wago {
+                v.stack("wago", ui.Box.fixed(20.0, 20.0)) { mut v =>
+                    v.image("icon", ui.Size { w: 20.0, h: 20.0 }, images.wago)
+                    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                    v.button_box("hit", "", .Fill, .Fill, hit, .Url { url: "https://wago.io/${companion.net.url_part(r.slug)}" })
+                    v.describe_label("Wago")
+                }
+            } else { v.spacer("wago", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }) }
+            let name = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ACCENT), hover_color: .Some(TEXT), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 6.0) })
+            v.button_box("name", r.name, .Fill, .Fixed { pt: 30.0 }, name, .Expand { slug: r.slug.clone() })
+            let state: (str, ui.Color) = if r.ignored { (s.t("app.aura.updatedisabled"), MUTED) } else if r.outdated { (s.t("app.aura.updateready"), ACCENT) } else { (s.t("app.aura.uptodate"), GREEN) }
+            cell(mut v, "state", state.0, .Fixed { pt: COL_STATUS }, ui.FACE_REGULAR, state.1)
+            if kinds { cell(mut v, "kind", r.kind, .Fixed { pt: COL_KIND }, ui.FACE_REGULAR, MUTED) }
+            if r.from_wago {
+                let author = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(TEXT), hover_color: .Some(ACCENT), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 6.0) })
+                v.button_box("author", r.author, .Fixed { pt: COL_AUTHOR }, .Fixed { pt: 30.0 }, author, .Url { url: "https://wago.io/p/${companion.net.url_part(r.author)}" })
+            } else { cell(mut v, "author", r.author, .Fixed { pt: COL_AUTHOR }, ui.FACE_REGULAR, TEXT) }
+            cell(mut v, "version", if r.outdated && !r.have.is_empty() { "${r.have} → ${r.latest}" } else { r.latest }, .Fixed { pt: COL_VERSION }, ui.FACE_REGULAR, if r.outdated { TEXT } else { MUTED })
+        }
+        if open {
+            let more = v.style(ui.Style { pad: ui.Insets { left: 36.0, right: 16.0, top: 2.0, bottom: 12.0 } })
+            v.col("more", ui.Box { style: more, gap: 6.0 }) { mut v =>
+                if r.modified_ms > 0 { line(mut v, "age", companion.i18n.ago(s.settings.lang, s.now_ms - r.modified_ms), MUTED) }
+                if !r.tip.is_empty() { line(mut v, "tip", r.tip, TEXT) }
+            }
+        }
+    }
+}
+
+priv fn main_page(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    selectors(s, mut v)
+    status(s, mut v)
+    if s.rows.is_empty() || !s.valid() { return }
+    let kinds: bool = s.addon == .Plater
+    let pad = v.style(ui.Style { pad: ui.Insets { left: EDGE + 36.0, right: EDGE + 8.0 } })
+    v.row("heads", ui.Box { style: pad, gap: 8.0 }) { mut v =>
+        head(s, mut v, "name", s.t("app.aura.name"), .Fill, .Name)
+        head(s, mut v, "update", s.t("app.aura.update"), .Fixed { pt: COL_STATUS }, .Update)
+        if kinds { head(s, mut v, "kind", s.t("app.aura.auraType"), .Fixed { pt: COL_KIND }, .Kind) }
+        head(s, mut v, "author", s.t("app.aura.author"), .Fixed { pt: COL_AUTHOR }, .Author)
+        head(s, mut v, "version", s.t("app.aura.version"), .Fixed { pt: COL_VERSION }, .Version)
+    }
+    let list = v.style(ui.Style { pad: ui.Insets { left: EDGE, right: EDGE, bottom: 12.0 } })
+    v.scroll("list", ui.Box { style: list, h: .Fill }) { mut v => for i in 0..s.rows.len() { aura_row(s, images, s.rows[i], i, kinds, mut v) } }
+}
+
+// ---- settings
+
+priv fn path_field(s: companion.app.State, mut v: ui.View<companion.app.Msg>, key: str, label: str, draft: str, saved: str, good: bool, purpose: companion.shell.Purpose, save: companion.app.Msg, send: (move str) -> companion.app.Msg) {
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "label", label, MUTED)
+            line(mut v, "mark", if good { "✓" } else { "✕" }, if good { OK } else { ISSUE })
+        }
+        v.row("edit", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            field(mut v, "path", label, draft, .Fill, save, send)
+            if s.native { button(mut v, "pick", "…", false, .Pick { purpose }) }
+            if draft != saved { button(mut v, "save", s.t("app.config.ok"), true, save.clone()) }
+        }
+    }
+}
+
+priv fn wago_settings(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    title(mut v, "wago", s.t("app.config.wagoSettings"))
+    line(mut v, "user_label", s.t("app.config.wagoAccount"), MUTED)
+    v.row("user", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        field(mut v, "name", s.t("app.config.wagoAccount"), s.user_draft, .Fixed { pt: 220.0 }, .SaveUser) { move text => .UserDraft { text } }
+        if s.user_draft != s.settings.wago_username { button(mut v, "save", s.t("app.config.ok"), true, .SaveUser) } else if !s.settings.wago_username.is_empty() { line(mut v, "mark", "✓", OK) }
+    }
+    line(mut v, "key_label", s.t("app.config.wagoApiKey"), MUTED)
+    let key: str = s.settings.wago_api_key
+    v.row("key", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        // A saved key is never shown in full again.
+        if !key.is_empty() && !s.key_open {
+            line(mut v, "saved", "••••••••", TEXT)
+            line(mut v, "mark", "✓", OK)
+            button(mut v, "change", s.t("app.config.change"), false, .ChangeKey)
+        } else {
+            field(mut v, "value", s.t("app.config.wagoApiKey"), s.key_draft, .Fixed { pt: 220.0 }, .SaveKey) { move text => .KeyDraft { text } }
+            if s.key_draft != key { button(mut v, "save", s.t("app.config.ok"), true, .SaveKey) }
+        }
+    }
+    if (key.is_empty() || s.key_open) && !companion.settings.valid_api_key(s.key_draft) { line(mut v, "bad_key", s.t("app.config.badapikey"), ISSUE) }
+    link(mut v, "get", s.t("app.config.getYours"), .Url { url: "https://wago.io/account" })
+    check(mut v, "own", s.t("app.config.ignoreOwnAuras"), s.settings.ignore_own_auras, .FlipOwn)
+}
+
+priv fn settings_page(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 8.0) })
+    v.scroll("settings", ui.Box { style: pad, h: .Fill, gap: 18.0 }) { mut v =>
+        v.row("columns", ui.Box { gap: 40.0 }) { mut v =>
+            v.col("left", ui.Box { gap: 8.0 }) { mut v =>
+                title(mut v, "game", s.t("app.config.gameSettings"))
+                path_field(s, mut v, "wow", s.t("app.fileselect.wowfolder"), s.wow_draft, companion.app.show_path(s.settings.wow_path), s.valid(), .WowFolder, .SaveWow) { move text => .WowDraft { text } }
+                v.spacer("s1", .Fill, .Fixed { pt: 6.0 })
+                title(mut v, "client", s.t("app.config.clientSettings"))
+                let at: Option<u64> = .None
+                let langs: Vec<str> = []
+                for i in 0..companion.i18n.CHOICES.len() {
+                    langs.push(companion.i18n.CHOICES[i].1.clone())
+                    if companion.i18n.CHOICES[i].0 == s.settings.lang { at = .Some(i) }
+                }
+                line(mut v, "lang_label", s.t("app.config.lang"), MUTED)
+                v.col("lang_box", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => ui.kit.select(mut v, "lang", s.t("app.config.lang"), langs, at, s.menu == .Lang, .Dark, .Open { menu: .Lang }) { at => .PickLang { at } } }
+                check(mut v, "notify", s.t("app.config.notification"), s.settings.notify, .FlipNotify)
+                if s.native {
+                    line(mut v, "startup", s.t("app.config.startup"), MUTED)
+                    if !s.portable { check(mut v, "autostart", s.t("app.config.autoStart"), s.autostart, .FlipAutostart) }
+                    check(mut v, "minimized", s.t("app.config.minimized"), s.settings.start_minimized, .FlipMinimized)
+                }
+                line(mut v, "updates", s.t("app.config.autoupdater"), MUTED)
+                check(mut v, "beta", s.t("app.config.autoupdater.beta"), s.settings.beta, .FlipBeta)
+            }
+            v.col("right", ui.Box { gap: 8.0 }) { mut v =>
+                wago_settings(s, mut v)
+                v.spacer("s2", .Fill, .Fixed { pt: 6.0 })
+                title(mut v, "backup", s.t("app.config.backup.title"))
+                check(mut v, "active", s.t("app.config.backup.activate"), s.settings.backup, .FlipBackup)
+                if s.settings.backup {
+                    let dir: str = s.backup_dir()
+                    path_field(s, mut v, "folder", s.t("app.config.backup.backupfolder"), s.backup_draft, companion.app.show_path(dir), true, .BackupFolder, .SaveBackup) { move text => .BackupDraft { text } }
+                    if s.native { link(mut v, "open", s.t("app.config.backup.openfolder"), .Folder { path: dir }) }
+                    line(mut v, "size_label", s.t("app.config.backup.dedicatedsize"), MUTED)
+                    let sizes: Vec<str> = []
+                    let at: Option<u64> = .None
+                    for i in 0..companion.settings.BACKUP_SIZES.len() {
+                        let mb: u64 = companion.settings.BACKUP_SIZES[i]
+                        sizes.push("$mb MB")
+                        if mb == s.settings.backup_max_mb { at = .Some(i) }
+                    }
+                    v.col("size_box", ui.Box { w: .Fixed { pt: 220.0 } }) { mut v => ui.kit.select(mut v, "size", "", sizes, at, s.menu == .BackupSize, .Dark, .Open { menu: .BackupSize }) { at => .PickBackupSize { at } } }
+                }
+            }
+        }
+        button(mut v, "reset", s.t("app.config.reset"), false, .Reset)
+    }
+}
+
+// ---- help and about
+
+priv fn step(mut v: ui.View<companion.app.Msg>, key: str, mark: str, text: str, indent: f32) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: indent } })
+    v.row(key, ui.Box { style: pad, gap: 8.0 }) { mut v =>
+        let st = ink(mut v, 13.0, ui.FACE_SEMIBOLD, ACCENT)
+        v.text_box("mark", mark, .Fixed { pt: 18.0 }, .Hug, st)
+        let body = ink(mut v, 13.0, ui.FACE_REGULAR, TEXT)
+        v.text_box("text", text, .Fill, .Hug, body)
+    }
+}
+
+/// A sentence with a link in the middle. It goes on separate lines, since sentences differ in length.
+priv fn with_link(mut v: ui.View<companion.app.Msg>, key: str, before: str, name: str, after: str, url: str) {
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("first", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            line(mut v, "before", before, TEXT)
+            link(mut v, "link", name, .Url { url: url.clone() })
+        }
+        line(mut v, "after", after, TEXT)
+    }
+}
+
+priv fn help_page(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 8.0) })
+    v.scroll("help", ui.Box { style: pad, h: .Fill, gap: 9.0 }) { mut v =>
+        title(mut v, "steps", s.t("app.help.title"))
+        step(mut v, "s1", "1.", s.t("app.help.s1"), 0.0)
+        step(mut v, "s2", "2.", s.t("app.help.s2"), 0.0)
+        for i in 1..6 { step(mut v, "s2_$i", "$i.", s.t("app.help.s2_$i"), 26.0) }
+        step(mut v, "s3", "3.", s.t("app.help.s3"), 0.0)
+        step(mut v, "s4", "4.", s.t("app.help.s4_1"), 0.0)
+        v.row("p1", ui.Box { justify: .Center }) { mut v => v.image("update", ui.Size { w: 423.0, h: 42.0 }, images.help_update) }
+        step(mut v, "s5", "5.", s.t("app.help.s5"), 0.0)
+        v.row("p2", ui.Box { justify: .Center }) { mut v => v.image("skip", ui.Size { w: 289.0, h: 93.0 }, images.help_skip) }
+        v.spacer("g1", .Fill, .Fixed { pt: 12.0 })
+        title(mut v, "authors", s.t("app.help.auraAuthorsTitle"))
+        line(mut v, "a1", s.t("app.help.auraAuthorsText1"), TEXT)
+        step(mut v, "a2", "•", s.t("app.help.auraAuthorsText2"), 0.0)
+        step(mut v, "a3", "•", s.t("app.help.auraAuthorsText3"), 0.0)
+        v.spacer("g2", .Fill, .Fixed { pt: 12.0 })
+        title(mut v, "bug", s.t("app.help.foundbug"))
+        with_link(mut v, "ticket", s.t("app.help.bug"), "GitHub", s.t("app.help.bugend"), REPORT_APP)
+        // The original's fourth point is about the browser console, which this app doesn't have.
+        for i in 1..4 { step(mut v, "b$i", "•", s.t("app.help.bug.s$i"), 0.0) }
+        v.spacer("g3", .Fill, .Fixed { pt: 12.0 })
+        title(mut v, "support", s.t("app.help.support.title"))
+        with_link(mut v, "discord", s.t("app.help.support.text1"), "Discord", s.t("app.help.support.text2"), DISCORD)
+        v.spacer("g4", .Fill, .Fixed { pt: 12.0 })
+    }
+}
+
+priv fn fact(mut v: ui.View<companion.app.Msg>, key: str, name: str, value: str, url: str) {
+    v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        line(mut v, "name", name.trim(), MUTED)
+        if url.is_empty() { line(mut v, "value", value, TEXT) } else { link(mut v, "value", value, .Url { url: url.clone() }) }
+    }
+}
+
+priv fn links(mut v: ui.View<companion.app.Msg>, key: str, name: str, list: [(str, str)]) {
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        title(mut v, "name", name)
+        for l in list { link(mut v, l.0, l.0, .Url { url: l.1.clone() }) }
+    }
+}
+
+priv fn about_page(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 8.0) })
+    v.scroll("about", ui.Box { style: pad, h: .Fill, gap: 26.0 }) { mut v =>
+        v.col("facts", ui.Box { gap: 5.0 }) { mut v =>
+            title(mut v, "name", "WeakAuras Companion")
+            fact(mut v, "tools", s.t("app.about.tools"), "Blood", "https://github.com/anomalyco/blood")
+            fact(mut v, "version", s.t("app.about.version"), companion.version.APP, "")
+            fact(mut v, "license", s.t("app.about.license"), "GPL-2.0-or-later", "")
+            fact(mut v, "source", s.t("app.about.source"), "GitHub", "https://github.com/WeakAuras/WeakAuras-Companion")
+            fact(mut v, "author", s.t("app.about.author"), "Matthieu Saint Aubin aka Buds", "")
+            fact(mut v, "plater", s.t("app.about.platersupport"), "Cont1nuity/Ariani", "")
+            fact(mut v, "css", s.t("app.about.cssby"), "Aigars Bedeicis aka Exality", "https://sragia.com/")
+            fact(mut v, "css2", s.t("app.about.cssby"), "Stephano Sue", "https://stephanosue.com/")
+        }
+        v.row("links", ui.Box { gap: 40.0 }) { mut v =>
+            links(mut v, "weakauras", "WeakAuras", SOCIAL)
+            links(mut v, "wago", "Wago", WAGO_SOCIAL)
+        }
+    }
+}
+
+// ---- stop motion
+
+priv fn movie_start(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let zone = v.style(ui.Style { bg: .Some(PANEL), border: .Some(LINE), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(28.0) })
+    v.col("start", ui.Box { style: zone, gap: 14.0, align: .Center }) { mut v =>
+        if s.movie.busy {
+            ui.kit.spinner(mut v, "busy", 28.0, ACCENT)
+        } else {
+            if s.native {
+                let big = ink(mut v, 18.0, ui.FACE_SEMIBOLD, TEXT)
+                v.text("drop", s.t("stopmotion.select.dropagif"), big)
+                line(mut v, "or1", s.t("stopmotion.select.or"), MUTED)
+                button(mut v, "computer", s.t("stopmotion.select.computer"), true, .Pick { purpose: .Gif })
+            }
+            if !s.klipy_key.is_empty() {
+                line(mut v, "or2", s.t("stopmotion.select.or"), MUTED)
+                button(mut v, "klipy", s.t("stopmotion.select.klipy"), true, .PickerOpen)
+            }
+        }
+    }
+}
+
+priv fn movie_choices(s: companion.app.State, gif: companion.stopmotion.Gif, mut v: ui.View<companion.app.Msg>) {
+    let c: companion.stopmotion.Choices = s.movie.choices
+    let g: companion.stopmotion.Grid = companion.stopmotion.grid(gif, c)
+    let fits: bool = g.kib <= companion.stopmotion.MAX_KIB
+    v.row("choices", ui.Box { gap: 40.0 }) { mut v =>
+        v.col("left", ui.Box { gap: 7.0 }) { mut v =>
+            title(mut v, "file", s.t("app.stopmotion.fileinformation"))
+            fact(mut v, "name", "${s.t("app.stopmotion.name")}:", gif.name, "")
+            fact(mut v, "size", "${s.t("app.stopmotion.size")}:", "${gif.w} × ${gif.h} px", "")
+            fact(mut v, "frames", "${s.t("app.stopmotion.Frames")}:", "${gif.frames}", "")
+            v.spacer("s", .Fill, .Fixed { pt: 8.0 })
+            title(mut v, "settings", s.t("app.stopmotion.output.settings"))
+            let pct: u64 = (c.scaling * 100.0 + 0.5).to_u64()
+            line(mut v, "scaling", "${s.t("app.stopmotion.scaling")}: $pct%", TEXT)
+            ui.kit.slider(mut v, "scale", s.t("app.stopmotion.scaling"), pct.to_f32(), ui.kit.SliderSpec { min: 1.0, max: 100.0, step: 1.0, width: 260.0 }, .Dark) { to => .Scale { to: to.to_f64() / 100.0 } }
+            check(mut v, "coalesce", s.t("app.stopmotion.coalesce"), c.coalesce, .FlipCoalesce)
+            check(mut v, "skip", s.t("app.stopmotion.skipframes"), c.skip, .FlipSkip)
+            if c.skip {
+                line(mut v, "every", "${s.t("app.stopmotion.skipevery").trim()} ${c.skip_every} ${s.t("app.stopmotion.frames")}", TEXT)
+                ui.kit.slider(mut v, "every_n", s.t("app.stopmotion.skipevery"), c.skip_every.to_f32(), ui.kit.SliderSpec { min: 2.0, max: 10.0, step: 1.0, width: 260.0 }, .Dark) { n => .SkipEvery { n: (n + 0.5).to_u64() } }
+            }
+        }
+        v.col("right", ui.Box { gap: 7.0 }) { mut v =>
+            title(mut v, "destination", s.t("app.stopmotion.destination"))
+            if s.valid() { dropdown(mut v, "version", s.t("app.wowpath.version"), s.version_label(s.settings.version), .Version) } else { button(mut v, "setup", s.t("app.refreshbutton.finishsetup"), true, .Go { page: .Settings }) }
+            v.spacer("s", .Fill, .Fixed { pt: 8.0 })
+            title(mut v, "output", s.t("app.stopmotion.output.information"))
+            fact(mut v, "rows", "${s.t("app.stopmotion.row.columns")}:", "${g.rows} × ${g.cols}", "")
+            fact(mut v, "frame", "${s.t("app.stopmotion.frame.size")}:", "${g.frame_w} × ${g.frame_h} px", "")
+            fact(mut v, "size", "${s.t("app.stopmotion.output.size")}:", "${g.w} × ${g.h} px", "")
+            fact(mut v, "frames", "${s.t("app.stopmotion.Frames")}:", "${g.frames}", "")
+            v.row("mb", ui.Box { gap: 6.0 }) { mut v =>
+                line(mut v, "name", "${s.t("app.stopmotion.size")}:", MUTED)
+                line(mut v, "value", "${mb(g.kib)} MB", if fits { OK } else { ISSUE })
+            }
+        }
+    }
+    v.row("go", ui.Box { justify: .Center, align: .Center, gap: 10.0 }) { mut v => if s.movie.busy { ui.kit.spinner(mut v, "busy", 28.0, ACCENT) } else if fits && s.game().is_some() { button(mut v, "make", s.t("app.stopmotion.generatestopMotionanimation"), true, .MakeMovie) } }
+}
+
+/// Mebibytes with up to two decimals.
+priv fn mb(kib: u64) -> str {
+    let hundredths: u64 = kib * 100 / 1024
+    let rest: u64 = hundredths % 100
+    if rest == 0 { return "${hundredths / 100}" }
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+priv fn movie_result(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    v.col("result", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        if images.preview is .Some(p) {
+            let k: f32 = std.num.min(860.0 / p.1, 320.0 / p.2)
+            v.image("preview", ui.Size { w: p.1 * k, h: p.2 * k }, p.0)
+        }
+        line(mut v, "ready", s.t("app.stopmotion.auraready"), TEXT)
+        let big = ink(mut v, 17.0, ui.FACE_SEMIBOLD, ACCENT)
+        v.text("restart", s.t("app.stopmotion.restartwow2"), big)
+        if s.native { link(mut v, "folder", s.t("app.config.backup.openfolder"), .Folder { path: std.path.parent(s.movie.path) ?? "" }) }
+        line(mut v, "file", companion.app.show_path(s.movie.path), MUTED)
+    }
+}
+
+priv fn movie_page(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(EDGE, 8.0) })
+    v.scroll("movie", ui.Box { style: pad, h: .Fill, gap: 18.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            title(mut v, "title", s.t("app.stopmotion.selectgifconverter"))
+            v.spacer("gap", .Fill, .Fixed { pt: 32.0 })
+            if s.movie.gif.is_some() && !s.movie.busy {
+                if !s.movie.path.is_empty() { button(mut v, "first", "«", false, .MovieRestart) }
+                button(mut v, "back", "‹", false, .MovieBack)
+            }
+        }
+        if !s.movie.error.is_empty() { line(mut v, "error", s.movie.error, ISSUE) }
+        if !s.movie.path.is_empty() { movie_result(s, images, mut v) } else if s.movie.gif is .Some(gif) { movie_choices(s, gif, mut v) } else { movie_start(s, mut v) }
+    }
+}
+
+// ---- things on top
+
+priv fn scrim(mut v: ui.View<companion.app.Msg>, dark: f32) -> ui.StyleId { v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, dark)) }) }
+
+/// The choices of the version or account dropdown.
+priv fn menu(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    let names: Vec<str> = []
+    match s.menu {
+        .Version => { for g in s.games { names.push(s.version_label(g.name)) } }
+        .Account => { if s.game() is .Some(g) { for a in g.accounts { names.push(a.name.clone()) } } }
+        _ => return
+    }
+    let is_version: bool = s.menu == .Version
+    let full = scrim(mut v, 0.35)
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: full }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true })
+        v.button_box("away", "", .Fill, .Fill, clear, .Open { menu: .None })
+        v.key(.Escape, ui.Mods {}, .Open { menu: .None })
+        v.col("center", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fill, .Fixed { pt: 112.0 })
+            v.row("line", ui.Box { justify: .Center }) { mut v =>
+                let panel = v.style(ui.Style { overlay: true, bg: .Some(PANEL), border: .Some(LINE), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(6.0) })
+                v.col("panel", ui.Box { w: .Fixed { pt: 300.0 }, style: panel, gap: 2.0 }) { mut v =>
+                    line(mut v, "title", s.t(if is_version { "app.wowpath.version" } else { "app.wowpath.account" }), MUTED)
+                    for i in 0..names.len() {
+                        let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(TEXT), bg: .Some(ui.Color.clear()), hover_bg: .Some(LINE), radius: 4.0, pad: ui.Insets.xy(10.0, 7.0) })
+                        let msg: companion.app.Msg = if is_version { .PickVersion { at: i } } else { .PickAccount { at: i } }
+                        v.row_ix(i, ui.Box {}) { mut v => v.button_box("choice", names[i], .Fill, .Fixed { pt: 32.0 }, st, move msg) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const CARD_W: f32 = 196.0
+const CARD_H: f32 = 128.0
+
+priv fn picker(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    let full = scrim(mut v, 0.75)
+    v.stack("picker", ui.Box { w: .Fill, h: .Fill, style: full }) { mut v =>
+        let panel = v.style(ui.Style { overlay: true, bg: .Some(PANEL), radius: 8.0, pad: ui.Insets.all(16.0) })
+        let around = v.style(ui.Style { overlay: true, pad: ui.Insets.xy(36.0, 30.0) })
+        v.col("around", ui.Box { style: around, w: .Fill, h: .Fill }) { mut v =>
+            v.col("panel", ui.Box { style: panel, gap: 12.0, h: .Fill }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .PickerClose)
+                v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let st = v.style(ui.Style { overlay: true, bg: .Some(BACK), border: .Some(LINE), border_w: 1.0, radius: 5.0, color: .Some(if s.picker.draft.is_empty() { MUTED } else { TEXT }), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+                    // While the field is empty it shows this label. KLIPY's terms ask for that placeholder.
+                    v.field("q", s.t("gifpicker.searchklipy"), s.picker.draft, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }) { move text => .PickerDraft { text } }
+                    v.on_key(.Enter, ui.Mods {}, .PickerSearch)
+                    button(mut v, "go", s.t("app.config.ok"), true, .PickerSearch)
+                    button(mut v, "close", "✕", false, .PickerClose)
+                }
+                v.scroll("results", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                    if s.picker.busy {
+                        ui.kit.spinner(mut v, "busy", 28.0, ACCENT)
+                    } else if !s.picker.error.is_empty() {
+                        line(mut v, "error", s.picker.error, ISSUE)
+                    } else if s.picker.hits.is_empty() {
+                        line(mut v, "none", s.t("gifpicker.nothing"), MUTED)
+                    } else {
+                        let count: u64 = std.num.min(s.picker.hits.len(), images.cards.len())
+                        for r in 0..(count + 3) / 4 { v.row_ix(r, ui.Box { gap: 10.0 }) { mut v => for i in r * 4..std.num.min(r * 4 + 4, count) { card(images.cards[i], s.picker.hits[i].title, i, mut v) } } }
+                    }
+                }
+                v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    link(mut v, "klipy", "Powered by KLIPY", .Url { url: "https://klipy.com" })
+                    v.spacer("gap", .Fill, .Fixed { pt: 30.0 })
+                    if !s.picker.busy {
+                        if s.picker.page > 1 { button(mut v, "previous", "‹", false, .PickerPage { page: s.picker.page - 1 }) }
+                        if s.picker.more { button(mut v, "next", "›", false, .PickerPage { page: s.picker.page + 1 }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn card(c: (ui.ImageId, f32, f32), name: str, i: u64, mut v: ui.View<companion.app.Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(BACK), radius: 6.0, clip_children: true })
+    v.col_ix(i, ui.Box { style: frame, w: .Fixed { pt: CARD_W }, h: .Fixed { pt: CARD_H } }) { mut v =>
+        v.stack("card", ui.Box.fill()) { mut v =>
+            let k: f32 = std.num.min(CARD_W / std.num.max(c.1, 1.0), CARD_H / std.num.max(c.2, 1.0))
+            v.row("center", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v => v.image("picture", ui.Size { w: c.1 * k, h: c.2 * k }, c.0) }
+            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.srgb(255, 209, 0, 0.18)), radius: 6.0 })
+            v.button_box("hit", "", .Fill, .Fill, hit, .PickerTake { at: i })
+            v.describe_label(name)
+        }
+    }
+}
+
+/// What the game gets to offer for import at its next reload.
+priv fn ready(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    ui.kit.dialog(mut v, "ready_list", true, s.t("app.updatedAuraList.title"), .Dark, .Show { overlay: .None }) { mut v =>
+        for i in 0..s.stash.len() {
+            v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                cell(mut v, "name", s.stash[i].display_name(), .Fill, ui.FACE_SEMIBOLD, ACCENT)
+                cell(mut v, "author", s.stash[i].author, .Fixed { pt: 130.0 }, ui.FACE_REGULAR, TEXT)
+            }
+        }
+        line(mut v, "reload", s.t("app.main.needreloadstash"), MUTED)
+        button(mut v, "clear", s.t("app.updatedAuraList.clear"), false, .ClearStash)
+    }
+}
+
+priv fn report(s: companion.app.State, mut v: ui.View<companion.app.Msg>) {
+    ui.kit.dialog(mut v, "report", true, s.t("app.report.title"), .Dark, .Show { overlay: .None }) { mut v =>
+        v.row("where", ui.Box { gap: 10.0 }) { mut v =>
+            button(mut v, "app", s.t("app.report.companion"), true, .Url { url: REPORT_APP })
+            button(mut v, "addon", s.t("app.report.addon"), true, .Url { url: REPORT_ADDON })
+        }
+    }
+}
+
+pub fn draw(s: companion.app.State, images: Images, mut v: ui.View<companion.app.Msg>) {
+    let back = v.style(ui.Style { bg: .Some(BACK) })
+    v.stack("root", ui.Box { style: back, w: .Fill, h: .Fill }) { mut v =>
+        v.col("window", ui.Box.fill()) { mut v =>
+            header(s, images, mut v)
+            v.col("page", ui.Box.fill()) { mut v =>
+                match s.page {
+                    .Main => main_page(s, images, mut v)
+                    .StopMotion => movie_page(s, images, mut v)
+                    .Settings => settings_page(s, mut v)
+                    .Help => help_page(s, images, mut v)
+                    .About => about_page(s, mut v)
+                }
+            }
+            footer(s, mut v)
+        }
+        menu(s, mut v)
+        if s.page == .StopMotion && s.picker.open { picker(s, images, mut v) }
+        match s.overlay {
+            .None => {}
+            .Report => report(s, mut v)
+            .Ready => ready(s, mut v)
+        }
+        if !s.notice.is_empty() {
+            v.col("notice", ui.Box.fill()) { mut v =>
+                v.spacer("above", .Fill, .Fill)
+                v.row("line", ui.Box { justify: .Center }) { mut v => ui.kit.toast(mut v, "toast", .Warn, s.notice, s.t("app.main.close"), .Dark, .Some(.DismissNotice)) }
+                v.spacer("below", .Fill, .Fixed { pt: 52.0 })
+            }
+        }
+    }
+}
+
+/// One of the built-in pictures, from its Base64.
+priv fn picture(mut w: ui.Window, base64: str) -> ui.ImageId needs { ui.WindowHost } {
+    let bytes: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(base64), .Standard) catch { std.Malformed { .. } => return ui.ImageId.none() }
+    let p: image.Image = image.decode(bytes, image.Caps { max_pixels: 1_048_576 }) catch { _ => return ui.ImageId.none() }
+    w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+}
+
+/// Hands the built-in pictures to a window.
+pub fn load(mut w: ui.Window) -> Images needs { ui.WindowHost } { Images { logo: picture(mut w, companion.assets.LOGO), wago: picture(mut w, companion.assets.WAGO), help_update: picture(mut w, companion.assets.HELP_UPDATE), help_skip: picture(mut w, companion.assets.HELP_SKIP) } }
+
+/// Swaps the pictures of the GIF search for new ones.
+pub fn show_cards(mut images: Images, mut w: ui.Window, cards: [companion.klipy.Card]) needs { ui.WindowHost } {
+    for c in images.cards { w.release_image(c.0) }
+    images.cards = []
+    for c in cards { images.cards.push((w.upload_image(c.pixels, c.w, c.h), c.w.to_f32(), c.h.to_f32())) }
+}
+
+pub fn show_preview(mut images: Images, mut w: ui.Window, pixels: [u8], width: u64, height: u64) needs { ui.WindowHost } {
+    if images.preview is .Some(old) { w.release_image(old.0) }
+    images.preview = .Some((w.upload_image(pixels, width, height), width.to_f32(), height.to_f32()))
+}

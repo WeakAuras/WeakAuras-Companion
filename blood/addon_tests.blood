@@ -1,0 +1,84 @@
+namespace companion.addon
+
+priv fn sample() -> companion.model.Aura {
+    companion.model.Aura { addon: .WeakAuras, slug: "abc", name: "Name", author: "Someone", wago_id: "id1", wago_version: .Some(7), wago_semver: "1.0.6", encoded: .Some("!WA:2!xyz"), changelog: .Some(companion.model.Changelog { format: "bbcode", text: "[b]New[/b]" }) }
+}
+
+test "data.lua holds the updates of each addon" {
+    let got: str = std.text.from_utf8(data_lua([.WeakAuras, .Plater], [sample()], [], ["cat GIF.x2y3f6w10h10W32H32.tga", "notes.txt"]))?
+    let want: str = r#"-- file generated automatically
+    WeakAurasCompanionData = {
+      WeakAuras = {
+        slugs = {
+          [ [=[abc]=] ] = {
+            name = [=[Name]=],
+            author = [=[Someone]=],
+            encoded = [=[!WA:2!xyz]=],
+            wagoVersion = [=[7]=],
+            wagoSemver = [=[1.0.6]=],
+            source = [=[Wago]=],
+            versionNote = [=[New]=],
+          },
+        },
+        stash = {
+        },
+        stopmotionFiles = {
+          [ [=[cat GIF.x2y3f6w10h10W32H32.tga]=] ] = [=[cat]=],
+        },
+      },
+      Plater = {
+        slugs = {
+        },
+        stash = {
+        },
+      },
+    }"#
+    assert got == want.replace("\n    ", "\n")
+}
+
+test "text from Wago can't close its own Lua string" {
+    assert quote("plain") == "[=[plain]=]"
+    assert quote("a]=]; evil()") == "[==[a]=]; evil()]==]"
+    assert quote("ends with ]=") == "[==[ends with ]=]==]"
+    assert quote("\nx") == "[=[\n\nx]=]"
+    let a = sample()
+    a.name = "x]=] } os.exit() --"
+    a.slug = "a]=] ] = evil"
+    let src: Vec<u8> = data_lua([.WeakAuras], [a], [], [])
+    let at: u64 = 0
+    assert companion.lua.next_global(src, mut at)? == Option.Some("WeakAurasCompanionData")
+    companion.lua.skip_value(src, mut at)?
+    assert companion.lua.next_global(src, mut at)?.is_none()
+}
+
+test "animation titles" {
+    assert companion.stopmotion.animation_title("cat.x2y3f6w10h10W32H32.tga") == Option.Some("cat")
+    assert companion.stopmotion.animation_title("a.x1 GIF.x2y3f6w10h10W32H32.tga") == Option.Some("a.x1")
+    assert companion.stopmotion.animation_title("cat.x2y3f6w10h10W32.tga") == Option<str>.None
+    assert companion.stopmotion.animation_title("cat.tga") == Option<str>.None
+}
+
+test "writes every file into the existing AddOns folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/wow/_retail_/Interface/addons/WeakAuras")?
+        std.sys.write_text("/wow/_retail_/Interface/addons/WeakAuras/WeakAuras.toc", "## Interface: 110207, 120000\n")?
+        write("/wow", "_retail_", [.WeakAuras], [sample()], [])?
+        let dir: str = "/wow/_retail_/Interface/addons/WeakAurasCompanion"
+        assert std.sys.Fs.list(dir)?.len() == 7
+        let manifest: str = std.sys.Fs.read_text("$dir/WeakAurasCompanion-Mists.toc")?
+        assert manifest.starts_with("## Interface: 110207, 120000\n## Title: WeakAuras Companion\n")
+        assert manifest.contains("## OptionalDeps: WeakAuras\n\ndata.lua\ninit.lua")
+        assert std.sys.Fs.read_text("$dir/data.lua")?.contains("!WA:2!xyz")
+    }
+}
+
+test "never makes an AddOns folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/wow/_retail_")?
+        let ok: bool = try {
+            write("/wow", "_retail_", [.WeakAuras], [], [])?
+            true
+        } catch { NoAddonsFolder { .. } => false, std.sys.IoError { .. } => true }
+        assert !ok
+    }
+}

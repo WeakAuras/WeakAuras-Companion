@@ -1,0 +1,137 @@
+/// Writes the WeakAurasCompanion addon, which hands the downloaded updates to WoW.
+namespace companion.addon
+
+const FOLDER: str = "WeakAurasCompanion"
+
+/// The folder in it that holds the textures of [[companion.stopmotion]].
+pub const ANIMATIONS: str = "animations"
+
+const TOC_FILES: [str; 5] = [
+    "WeakAurasCompanion.toc",
+    "WeakAurasCompanion-Vanilla.toc",
+    "WeakAurasCompanion-Mainline.toc",
+    "WeakAurasCompanion-Cata.toc",
+    "WeakAurasCompanion-Mists.toc",
+]
+
+const INIT_LUA: str = r#"-- file generated automatically
+local loadedFrame = CreateFrame("FRAME")
+loadedFrame:RegisterEvent("ADDON_LOADED")
+loadedFrame:SetScript("OnEvent", function(_, _, addonName)
+  if addonName == "WeakAurasCompanion" then
+    if WeakAuras and WeakAuras.AddCompanionData and WeakAurasCompanionData then
+      local WeakAurasData = WeakAurasCompanionData.WeakAuras
+      if WeakAurasData then
+        WeakAuras.AddCompanionData(WeakAurasData)
+        WeakAuras.StopMotion.texture_types["WeakAuras Companion"] = WeakAuras.StopMotion.texture_types["WeakAuras Companion"] or {}
+        local CompanionTextures = WeakAuras.StopMotion.texture_types["WeakAuras Companion"]
+        for fileName, name in pairs(WeakAurasData.stopmotionFiles) do
+          CompanionTextures["Interface\\AddOns\\WeakAurasCompanion\\animations\\" .. fileName] = name
+        end
+      end
+    end
+
+    if Plater and Plater.AddCompanionData and WeakAurasCompanionData and WeakAurasCompanionData.Plater then
+      Plater.AddCompanionData(WeakAurasCompanionData.Plater)
+    end
+  end
+end)
+"#
+
+/// The AddOns folder is missing, so there is no game to write to.
+pub struct NoAddonsFolder {}
+
+/// Quotes any text as a Lua long string. The text comes from Wago, so the bracket level is
+/// raised until the text can't close the string itself.
+pub fn quote(text: str) -> str {
+    let body: str = "$text]"
+    let level: u64 = 1
+    loop {
+        let bars: str = std.text.repeat("=", level)
+        if !body.contains("]$bars]") {
+            // Lua drops a newline right after the opening bracket.
+            let lead: str = if text.starts_with("\n") || text.starts_with("\r") { "\n" } else { "" }
+            return "[$bars[$lead$text]$bars]"
+        }
+        level += 1
+    }
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, value: str) {
+    if value.is_empty() { return }
+    out.push_str("        $name = ")
+    out.push_str(quote(value))
+    out.push_str(",\n")
+}
+
+priv fn push_aura(mut out: std.bytes.Bytes, a: companion.model.Aura, source: str) {
+    out.push_str("      [ ${quote(a.slug)} ] = {\n")
+    push_field(mut out, "name", a.name)
+    push_field(mut out, "author", a.author)
+    if a.encoded is .Some(text) { push_field(mut out, "encoded", text) }
+    if a.wago_version is .Some(n) && n != 0 { push_field(mut out, "wagoVersion", "$n") }
+    push_field(mut out, "wagoSemver", a.wago_semver)
+    push_field(mut out, "source", source)
+    if a.changelog is .Some(c) { push_field(mut out, "versionNote", companion.sanitize.plain(c)) }
+    out.push_str("      },\n")
+}
+
+/// The Lua table with every update, grouped by addon.
+pub fn data_lua(addons: [companion.model.Addon], auras: [companion.model.Aura], stash: [companion.model.Aura], animations: [str]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("-- file generated automatically\nWeakAurasCompanionData = {\n")
+    for addon in addons {
+        out.push_str("  ${addon.title()} = {\n    slugs = {\n")
+        for a in auras { if a.addon == addon { push_aura(mut out, a, "Wago") } }
+        out.push_str("    },\n    stash = {\n")
+        for a in stash { if a.addon == addon { push_aura(mut out, a, if a.wago_id.is_empty() { "WeakAuras Companion" } else { "Wago" }) } }
+        out.push_str("    },\n")
+        if addon == .WeakAuras {
+            out.push_str("    stopmotionFiles = {\n")
+            for file in animations {
+                if companion.stopmotion.animation_title(file) is .Some(title) { out.push_str("      [ ${quote(file)} ] = ${quote(title)},\n") }
+            }
+            out.push_str("    },\n")
+        }
+        out.push_str("  },\n")
+    }
+    out.push_str("}")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn toc(interface: [str], addons: [companion.model.Addon]) -> str {
+    let deps: Vec<str> = []
+    for a in addons { deps.push(a.title()) }
+    let out: str = "## Interface: ${std.text.join(interface.to_vec(), ", ")}\n## Title: WeakAuras Companion\n## Author: The WeakAuras Team\n"
+    out.push("## Version: ${companion.version.APP}\n")
+    out.push("## IconTexture: Interface\\AddOns\\WeakAuras\\Media\\Textures\\icon.blp\n")
+    out.push("## Notes: Keep your WeakAuras and Plater scripts updated!\n## X-Category: Interface Enhancements\n")
+    out.push("## DefaultState: Enabled\n## LoadOnDemand: 0\n## OptionalDeps: ${std.text.join(deps, ", ")}\n\ndata.lua\ninit.lua")
+    out
+}
+
+/// The addon's folder, made if needed. The AddOns folder itself is never made.
+pub fn folder(root: str, version: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, NoAddonsFolder } {
+    let addons: str = companion.wow.addons_dir(root, version) ?? fail NoAddonsFolder {}
+    let dir: str = companion.wow.child(addons, FOLDER) ?? std.path.join(addons, FOLDER)
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+/// Replaces a file in one step, so WoW never reads half of one. A file that is right already stays.
+priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.read(path)).ok() is .Some(old) && std.slice.eq(old, bytes) { return }
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// Writes the whole addon.
+pub fn write(root: str, version: str, addons: [companion.model.Addon], auras: [companion.model.Aura], stash: [companion.model.Aura]) needs { std.sys.Fs } fails { std.sys.IoError, NoAddonsFolder } {
+    let dir: str = folder(root, version)?
+    let animations: Vec<str> = []
+    let shots: str = std.path.join(dir, ANIMATIONS)
+    if std.sys.Fs.exists(shots)? { for e in std.sys.Fs.list(shots)? { animations.push(e.name.clone()) } }
+    let manifest: str = toc(companion.wow.interface_versions(root, version), addons)
+    put(std.path.join(dir, "data.lua"), data_lua(addons, auras, stash, animations))?
+    put(std.path.join(dir, "init.lua"), INIT_LUA)?
+    for name in TOC_FILES { put(std.path.join(dir, name), manifest)? }
+}

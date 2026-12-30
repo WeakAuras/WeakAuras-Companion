@@ -1,0 +1,18 @@
+namespace companion.worker
+
+/// One frame of one pixel.
+const GIF: [u8; 35] = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B]
+
+test "a GIF is named after its file, not its folder" {
+    // Windows hands out paths with backslashes.
+    let path: str = if std.os.target() is .Windows { "/pictures\\cat.gif" } else { "/pictures/cat.gif" }
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.tasks.PoolTasks, companion.net.Http.Canned([]) } {
+        std.sys.Fs.make_dir_all("/pictures")?
+        std.sys.Fs.write(path, GIF.to_vec())?
+        match move run(.ReadGif { path, turn: 1 }) {
+            .GifRead { gif, .. } => assert gif.name == "cat.gif"
+            .GifFailed { what, .. } => assert what == ""
+            _ => assert false
+        }
+    }
+}

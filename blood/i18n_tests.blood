@@ -1,0 +1,29 @@
+namespace companion.i18n
+
+test "every row can be found" { for r in companion.strings.ROWS { assert t("en", r.0) == r.1[0] } }
+
+test "texts fall back to English and then to the key" {
+    assert t("de", "app.menu.settings") == "Einstellungen"
+    assert t("xx", "app.menu.settings") == "Settings"
+    assert t("en", "no.such.key") == "no.such.key"
+}
+
+test "Russian has three plural forms" {
+    assert slavic(1) == 0 && slavic(21) == 0 && slavic(11) == 2
+    assert slavic(3) == 1 && slavic(13) == 2 && slavic(24) == 1 && slavic(5) == 2 && slavic(112) == 2
+    assert ago("ru", 21 * 60_000) == "21 минуту назад"
+    assert ago("ru", 3 * 60_000) == "3 минуты назад"
+    assert ago("ru", 12 * 60_000) == "12 минут назад"
+}
+
+test "relative times" {
+    assert ago("en", 60_000) == "1 minute ago"
+    assert ago("en", 7_200_000) == "2 hours ago"
+    assert ago("de", 86_400_000 * 3) == "vor 3 Tagen"
+    assert ago("en", -5) == "0 seconds ago"
+}
+
+test "every language with texts can be chosen" {
+    assert CHOICES.len() == companion.strings.LANGS.len()
+    for c in CHOICES { assert column(c.0) > 0 || c.0 == companion.strings.LANGS[0] }
+}

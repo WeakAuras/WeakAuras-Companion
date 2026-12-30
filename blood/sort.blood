@@ -1,0 +1,60 @@
+/// The orders of the aura list.
+namespace companion.sort
+
+@derive(Copy, Eq, Show)
+pub enum Column {
+    Name
+    Update
+    Kind
+    Author
+    Version
+    /// Newest on Wago first. The list has no header for it; it is what a third click falls back to.
+    Modified
+}
+
+@derive(Copy, Eq, Show)
+pub struct Order {
+    pub column: Column = .Update
+    pub descending: bool = false
+}
+
+/// The order after a click on a header: ascending, then descending, then newest first.
+pub fn Order.clicked(o: Order, c: Column) -> Order {
+    if o.column != c { return Order { column: c } }
+    if !o.descending { return Order { column: c, descending: true } }
+    Order { column: .Modified }
+}
+
+priv fn rank(a: companion.model.Aura) -> u64 {
+    if a.ignored { return 2 }
+    if a.is_outdated() { 0 } else { 3 }
+}
+
+priv fn text(a: str, b: str) -> std.Ordering { a.lower().cmp(b.lower()) }
+
+priv fn by_kind(a: companion.model.Aura, b: companion.model.Aura) -> std.Ordering { text(a.kind.label(), b.kind.label()) }
+
+priv fn by_name(a: companion.model.Aura, b: companion.model.Aura) -> std.Ordering { text(a.display_name(), b.display_name()) }
+
+/// WeakAuras entries all have the empty kind, so ordering by kind changes nothing for them.
+priv fn by_kind_and_name(a: companion.model.Aura, b: companion.model.Aura) -> std.Ordering { by_kind(a, b).then(by_name(a, b)) }
+
+priv fn compare(a: companion.model.Aura, b: companion.model.Aura, o: Order) -> std.Ordering {
+    let first: std.Ordering = match o.column {
+        .Name => by_name(a, b)
+        .Kind => by_kind(a, b)
+        .Author => text(a.author, b.author)
+        .Update => rank(a).cmp(rank(b))
+        .Version => (a.version ?? 0).cmp(b.version ?? 0)
+        .Modified => b.modified_ms.cmp(a.modified_ms)
+    }
+    let main: std.Ordering = if o.descending { first.reverse() } else { first }
+    match o.column {
+        .Kind => main.then(by_name(a, b))
+        .Author | .Update => main.then(by_kind_and_name(a, b))
+        _ => main
+    }
+}
+
+/// Orders `at`, which holds positions in `auras`.
+pub fn sort(auras: [companion.model.Aura], mut at: Vec<u64>, o: Order) { at.sort_by { a, b => compare(auras[a], auras[b], o) } }

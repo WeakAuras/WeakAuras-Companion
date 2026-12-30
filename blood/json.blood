@@ -1,0 +1,13 @@
+/// Reads fields that may be missing or of another type, as in answers from the internet.
+namespace companion.json
+
+/// The text of a field, or nothing.
+pub fn text(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let f = c.get_field(key)? ?? return ""
+    if f.kind()? == std.json.Kind.Str { f.as_str()? } else { "" }
+}
+
+pub fn flag(c: std.json.Cursor, key: str, otherwise: bool) -> bool fails { std.json.Bad } {
+    let f = c.get_field(key)? ?? return otherwise
+    if f.kind()? == std.json.Kind.Bool { f.as_bool()? } else { otherwise }
+}

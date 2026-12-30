@@ -1,0 +1,65 @@
+namespace companion.backup
+
+const SV: str = "/wow/_retail_/WTF/Account/BOB/SavedVariables/WeakAuras.lua"
+
+priv fn game() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/wow/_retail_/WTF/Account/BOB/SavedVariables")?
+    std.sys.Fs.make_dir_all("/wow/Data")?
+    std.sys.Fs.make_dir_all("/wow/_retail_/Interface/AddOns/WeakAuras")?
+    std.sys.write_text(SV, "WeakAurasSaved = {}")?
+}
+
+priv fn zips() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/bak")? { out.push(e.name.clone()) }
+    out
+}
+
+test "saves a readable zip once per size" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        game()?
+        let marks: Vec<Mark> = []
+        assert run("/wow", "/bak", true, 100, mut marks).is_empty()
+        let names: Vec<str> = zips()?
+        assert names.len() == 1
+        assert names[0].starts_with("WeakAuras-_retail_#BOB-")
+        let z = zip.Archive.from_bytes(std.sys.Fs.read("/bak/${names[0]}")?)?
+        assert z.bytes("WeakAuras.lua", zip.Options.default())? == std.bytes.of_str("WeakAurasSaved = {}")
+        assert z.bytes("README.txt", zip.Options.default())?.len() > 100
+        assert marks[0].size == 19
+        std.sys.Fs.remove("/bak/${names[0]}")?
+        assert run("/wow", "/bak", true, 100, mut marks).is_empty()
+        assert zips()?.is_empty()
+        std.sys.write_text(SV, "WeakAurasSaved = { }")?
+        assert run("/wow", "/bak", true, 100, mut marks).is_empty()
+        assert zips()?.len() == 1
+        assert marks.len() == 1
+    }
+}
+
+test "a missing folder of the user's own is reported and tried again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        game()?
+        let marks: Vec<Mark> = []
+        assert run("/wow", "/usb/bak", false, 100, mut marks).len() == 1
+        assert marks.is_empty()
+        std.sys.Fs.make_dir_all("/usb/bak")?
+        assert run("/wow", "/usb/bak", false, 100, mut marks).is_empty()
+        assert marks.len() == 1
+    }
+}
+
+test "over the limit the oldest go, and never the newest or another account's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/bak")?
+        let big: Vec<u8> = Vec.filled(3 * MIB, 0)
+        for n in ["WeakAuras-_retail_#BOB-20240101000000.zip", "WeakAuras-_retail_#BOB-20240102000000.zip", "WeakAuras-_retail_#BOBBY-20230101000000.zip", "notes.zip"] { std.sys.Fs.write("/bak/$n", big.clone())? }
+        trim("/bak", "WeakAuras-_retail_#BOB-", 6)?
+        assert zips()?.len() == 4
+        trim("/bak", "WeakAuras-_retail_#BOB-", 5)?
+        assert std.text.join(zips()?, " ").contains("BOBBY-2023")
+        assert zips()?.len() == 3
+        trim("/bak", "WeakAuras-_retail_#BOB-", 5)?
+        assert zips()?.len() == 3
+    }
+}

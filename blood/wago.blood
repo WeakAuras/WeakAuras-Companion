@@ -1,0 +1,307 @@
+/// Compares the installed auras with Wago and downloads the ones that have an update.
+namespace companion.wago
+
+const API: str = "https://data.wago.io/api"
+
+/// Wago looks at no more than this many ids in one request and says nothing about the rest.
+const MAX_IDS: u64 = 200
+
+/// 32-bit FNV-1a over UTF-16 units, as eight hex digits: how Wago knows an account without its name.
+pub fn account_hash(name: str) -> str {
+    let h: u32 = std.hash.FNV32_BASIS
+    for unit in std.utf16.utf8_to_utf16(name) { h = (h ^ unit.to_u32()).wrapping_mul(std.hash.FNV32_PRIME) }
+    std.text.fmt_hex_u64(h.to_u64(), 8)
+}
+
+/// Who is asking. The key stays inside requests to Wago.
+pub struct Identity {
+    pub account: str
+    pub api_key: str = ""
+}
+
+priv fn request(who: Identity, url: str) -> companion.net.Request {
+    let r = companion.net.Request { url: url.clone() }
+    r.headers.push(("Identifier", account_hash(who.account)))
+    r.headers.push(("api-key", who.api_key.clone()))
+    r.headers.push(("User-Agent", "WeakAuras Companion ${companion.version.APP}"))
+    r
+}
+
+/// One entry of Wago's answer.
+pub struct Listing {
+    pub id: str
+    pub slug: str
+    pub name: str = ""
+    pub username: str = ""
+    pub version: Option<i64> = .None
+    pub semver: str = ""
+    pub r#type: str = ""
+    pub modified_ms: i64 = 0
+    pub changelog: Option<companion.model.Changelog> = .None
+}
+
+/// Milliseconds since 1970 for `2024-01-01T00:00:00.000Z` or `2024-01-01`; 0 for anything else.
+pub fn date_ms(s: str) -> i64 {
+    if (try std.time.parse_rfc3339(s)).ok() is .Some(t) { return t.ns / 1_000_000 }
+    if (try std.time.parse_date(s)).ok() is .Some(d) { return std.time.days_from_civil(d) * 86_400_000 }
+    0
+}
+
+/// Reads Wago's list. Anything but an array of objects with a slug and an id is refused whole.
+pub fn parse_listings(body: [u8]) -> Vec<Listing> fails { std.json.Bad } {
+    let out: Vec<Listing> = []
+    let top = std.json.Cursor.new(body)
+    if top.kind()? != std.json.Kind.Array { fail std.json.Bad { at: 0, expected: "a list", found: .Other } }
+    while top.next_elem()? is .Some(e) {
+        let l: Listing = Listing { id: e.field("_id")?.as_str()?, slug: e.field("slug")?.as_str()? }
+        l.name = companion.json.text(e, "name")?
+        l.username = companion.json.text(e, "username")?
+        l.semver = companion.json.text(e, "versionString")?
+        l.r#type = companion.json.text(e, "type")?
+        l.modified_ms = date_ms(companion.json.text(e, "modified")?)
+        if e.get_field("version")? is .Some(v) { if v.kind()? == std.json.Kind.Number { l.version = .Some(v.as_f64()?.to_i64()) } }
+        if e.get_field("changelog")? is .Some(c) {
+            if c.kind()? == std.json.Kind.Object {
+                let note: str = companion.json.text(c, "text")?
+                if !note.is_empty() { l.changelog = .Some(companion.model.Changelog { format: companion.json.text(c, "format")?, text: note }) }
+            }
+        }
+        out.push(l)
+    }
+    out
+}
+
+pub struct Job {
+    pub root: str
+    pub version: str
+    pub account: str
+    pub addons: Vec<companion.model.Addon>
+    pub auras: Vec<companion.model.Aura>
+    pub api_key: str = ""
+    /// This author's auras are not looked up. Empty means nobody's.
+    pub skipped_author: str = ""
+}
+
+/// A saved variables file is missing, half-written or not the addon's.
+pub struct Unreadable {}
+
+pub struct Outcome {
+    pub auras: Vec<companion.model.Aura>
+    /// The names of the auras whose update was downloaded just now.
+    pub fresh: Vec<str> = []
+    /// Something failed that may work soon, so ask again in 30 minutes instead of 60.
+    pub retry_soon: bool = false
+}
+
+/// Folds the entries of the saved variables into the cached auras, one aura per slug.
+pub fn merge(mut auras: Vec<companion.model.Aura>, found: [companion.model.Found]) {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..auras.len() { index.insert(auras[i].slug.clone(), i) }
+    let seen: Vec<bool> = Vec.filled(auras.len(), false)
+    for f in found {
+        let i: u64 = index.lookup(f.slug) ?? auras.len()
+        if i == auras.len() {
+            index.insert(f.slug.clone(), i)
+            auras.push(companion.model.Aura { addon: f.addon, slug: f.slug.clone() })
+            seen.push(false)
+        }
+        seen[i] = true
+        if !auras[i].ids.contains(f.id) { auras[i].ids.push(f.id.clone()) }
+        auras[i].addon = f.addon
+        auras[i].kind = f.kind
+        auras[i].version = f.version
+        auras[i].semver = f.semver.clone()
+        auras[i].ignored = f.ignored
+        // Dropped now, so it is downloaded again once the aura is no longer ignored.
+        if f.ignored { auras[i].encoded = .None }
+    }
+    let kept: Vec<companion.model.Aura> = []
+    let i: u64 = 0
+    for a in move std.mem.take(mut auras) {
+        if seen[i] { kept.push(a) }
+        i += 1
+    }
+    auras = kept
+}
+
+/// Copies Wago's answer onto an aura, and says whether its new version has to be downloaded.
+priv fn apply(mut a: companion.model.Aura, l: Listing) -> bool {
+    a.name = l.name.clone()
+    a.author = l.username.clone()
+    a.wago_semver = l.semver.clone()
+    a.changelog = l.changelog.clone()
+    a.modified_ms = l.modified_ms
+    a.wago_id = l.id.clone()
+    let before: Option<i64> = a.wago_version
+    a.wago_version = l.version
+    if a.ignored || !a.is_outdated() { return false }
+    let .Some(latest) = l.version else { return false }
+    a.encoded.is_none() || latest > (before ?? latest - 1)
+}
+
+/// Some auras of one addon to ask Wago about, no more than [[MAX_IDS]].
+priv struct Batch {
+    who: Identity
+    addon: companion.model.Addon
+    slugs: Vec<str>
+}
+
+/// What Wago has of a batch. `.None` means the answer can't be used, but one that comes later may be.
+priv fn ask(b: Batch) -> Option<Vec<Listing>> needs { companion.net.Http } {
+    let r = request(b.who, "$API/check/")
+    r.json = .Some("{\"ids\":${std.json.encode(b.slugs)}}")
+    let got = (try companion.net.Http.send(r)).ok() ?? return .None
+    if got.status == 404 { return .Some([]) }
+    if got.status != 200 { return .None }
+    (try parse_listings(got.body)).ok()
+}
+
+/// An import string to download.
+priv struct Wanted {
+    who: Identity
+    id: str
+}
+
+priv struct Download {
+    text: Option<str> = .None
+    /// It failed in a way that may work soon.
+    again: bool = false
+}
+
+/// The import string of one aura. Wago answers with a redirect to the address with the latest
+/// version in it. The key goes along, so only redirects to the same endpoint are followed.
+priv fn download(w: Wanted) -> Download needs { companion.net.Http } {
+    let endpoint: str = "$API/raw/encoded?"
+    let url: str = "${endpoint}id=${companion.net.url_part(w.id)}"
+    let got = companion.net.Response { status: 302, body: [], location: url }
+    let hops: u64 = 0
+    while got.status == 302 && hops < 4 && got.location.starts_with(endpoint) {
+        hops += 1
+        // The version in it is what the author typed, so it can have spaces.
+        got = companion.net.Http.send(request(w.who, got.location.replace(" ", "%20"))) catch { companion.net.Unreachable { .. } => return Download { again: true } }
+    }
+    // Neither a private import nor a missing one gets better by asking again soon.
+    if got.status != 200 { return Download { again: got.status != 404 && got.status != 401 } }
+    let body: str = std.text.from_utf8(got.body) catch { std.Malformed { .. } => return Download {} }
+    Download { text: if body.is_empty() { .None } else { .Some(body) } }
+}
+
+/// Reads the saved variables of every installed addon. `.None` when one can't be trusted.
+priv fn read_all(job: Job) -> Option<Vec<companion.model.Found>> needs { std.sys.Fs } {
+    let found: Vec<companion.model.Found> = []
+    for addon in job.addons {
+        let path: str = companion.wow.saved_variables(job.root, job.version, job.account, addon) ?? continue
+        let bytes: Vec<u8> = std.sys.Fs.read(path) ?? return .None
+        let more = companion.savedvars.parse(bytes, addon) catch { std.Malformed { .. } => return .None, companion.savedvars.WrongRoot { .. } => return .None }
+        found.append_move(move more)
+    }
+    .Some(found)
+}
+
+/// One full comparison. It changes nothing on disk.
+pub fn sync(move job: Job) -> Outcome needs { std.sys.Fs, companion.net.Http, std.tasks.Tasks } fails { Unreadable } {
+    let auras: Vec<companion.model.Aura> = std.mem.take(mut job.auras)
+    let .Some(found) = read_all(job) else { fail Unreadable {} }
+    merge(mut auras, found)
+    let who: Identity = Identity { account: job.account.clone(), api_key: job.api_key.clone() }
+    let batches: Vec<Batch> = []
+    for addon in job.addons {
+        let slugs: Vec<str> = []
+        for a in auras { if a.addon == addon && !a.is_by(job.skipped_author) { slugs.push(a.slug.clone()) } }
+        let at: u64 = 0
+        while at < slugs.len() {
+            let end: u64 = std.num.min(at + MAX_IDS, slugs.len())
+            batches.push(Batch { who: who.clone(), addon, slugs: slugs[at..end].to_vec() })
+            at = end
+        }
+    }
+    let listings: Vec<Listing> = []
+    // When one part of an addon's answer is missing, the auras in it would seem to be gone.
+    let unknown: Vec<companion.model.Addon> = []
+    let answers: Vec<Option<Vec<Listing>>> = std.tasks.par_map_dynamic(batches, 1, ask)
+    let n: u64 = 0
+    for answer in move answers {
+        match move answer {
+            .Some(part) => listings.append_move(move part)
+            .None => unknown.push(batches[n].addon)
+        }
+        n += 1
+    }
+    let retry_soon: bool = !unknown.is_empty()
+    // Wago may answer with the slug or with the id that was asked for.
+    let by_key: Map<str, u64> = Map.new()
+    for i in 0..listings.len() {
+        by_key.insert(listings[i].id.clone(), i)
+        by_key.insert(listings[i].slug.clone(), i)
+    }
+
+    let wanted: Vec<Wanted> = []
+    // The place in `wanted`, by slug.
+    let place: Map<str, u64> = Map.new()
+    let kept: Vec<companion.model.Aura> = []
+    for a in move auras {
+        if unknown.contains(a.addon) || a.is_by(job.skipped_author) {
+            kept.push(a)
+            continue
+        }
+        // Wago no longer has it: deleted, private or never there.
+        let .Some(i) = by_key.lookup(a.slug) else { continue }
+        // Until now the author may have been unknown, so it is looked at again.
+        if apply(mut a, listings[i]) && !a.is_by(job.skipped_author) {
+            place.insert(a.slug.clone(), wanted.len())
+            wanted.push(Wanted { who: who.clone(), id: a.wago_id.clone() })
+        }
+        kept.push(a)
+    }
+    auras = kept
+
+    let got: Vec<Download> = std.tasks.par_map_dynamic(wanted, 1, download)
+    let fresh: Vec<str> = []
+    for i in 0..auras.len() {
+        let .Some(n) = place.lookup(auras[i].slug) else { continue }
+        if got[n].text is .Some(text) {
+            auras[i].encoded = .Some(text.clone())
+            fresh.push(auras[i].name.clone())
+        } else {
+            auras[i].wago_version = auras[i].version
+            if got[n].again { retry_soon = true }
+        }
+    }
+    Outcome { auras, fresh, retry_soon }
+}
+
+/// The slug in a `weakauras-companion://wago/push/<slug>` link.
+pub fn push_slug(link: str) -> Option<str> {
+    let head: str = "weakauras-companion://wago/push/"
+    let at: u64 = (link.find(head) ?? return .None) + head.len()
+    let end: u64 = link.find_from("/", at) ?? link.len()
+    if end == at || end - at > 128 { return .None }
+    .Some(link[at..end].clone())
+}
+
+/// Fetches an aura that was sent from the website.
+pub fn push(who: Identity, slug: str) -> Vec<companion.model.Aura> needs { companion.net.Http } fails { companion.net.Unreachable } {
+    let out: Vec<companion.model.Aura> = []
+    let got = companion.net.Http.send(request(who, "$API/check/?ids=${companion.net.url_part(slug)}"))?
+    if got.status != 200 { fail companion.net.Unreachable { reason: "Wago answered ${got.status}" } }
+    let listings = parse_listings(got.body) catch { std.json.Bad { .. } => fail companion.net.Unreachable { reason: "Wago's answer is not a list" } }
+    for l in listings {
+        let addon: companion.model.Addon = match l.r#type {
+            "WEAKAURA" => .WeakAuras
+            "PLATER" => .Plater
+            _ => continue
+        }
+        let text: str = download(Wanted { who: who.clone(), id: l.id.clone() }).text ?? continue
+        let a = companion.model.Aura { addon, slug: l.slug.clone(), encoded: .Some(text) }
+        let _ = apply(mut a, l)
+        out.push(a)
+    }
+    out
+}
+
+/// Adds an aura to the stash unless its slug is already there.
+pub fn stash_add(mut stash: Vec<companion.model.Aura>, move a: companion.model.Aura) -> bool {
+    for s in stash { if s.slug == a.slug { return false } }
+    stash.push(a)
+    true
+}
