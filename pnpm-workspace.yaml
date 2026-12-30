@@ -43,7 +43,7 @@ catalog:
   typescript: 6.0.3
   unocss: 66.14.0
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
-  vite-plugin-electron: 1.1.2
+  vite-plugin-electron: 1.2.0
   vite-plugin-electron-renderer: 1.0.0
   vite-plugin-resolve: 2.5.2
   vite-plugin-vue-devtools: 8.2.1
