@@ -1,0 +1,29 @@
+namespace companion.updater
+
+priv fn release(tag: str, pre: bool, draft: bool) -> str { "{\"tag_name\":\"$tag\",\"prerelease\":$pre,\"draft\":$draft}" }
+
+test "versions compare like semver" {
+    assert is_newer("5.3.2", "5.3.1")
+    assert is_newer("5.10.0", "5.9.9")
+    assert !is_newer("5.3.1", "5.3.1")
+    assert is_newer("5.4.0", "5.4.0-beta.2")
+    assert is_newer("5.4.0-beta.10", "5.4.0-beta.9")
+    assert is_newer("5.4.0-beta", "5.4.0-alpha.3")
+    assert is_newer("v6.0.0-beta.1", "5.9.0")
+    assert !is_newer("6.0", "5.0.0")
+    assert !is_newer("6.0.0-../../evil", "5.0.0")
+}
+
+test "pre-releases need the beta channel" {
+    let list: str = "[${release("v6.0.0", false, true)},${release("v5.5.0-beta.1", true, false)},${release("v5.4.0", false, false)},${release("nightly", false, false)}]"
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 200, body: list }]) } {
+        assert check("5.3.1", false) == State.Available { version: "5.4.0" }
+        assert check("5.3.1", true) == State.Available { version: "5.5.0-beta.1" }
+        assert check("5.4.0", false) == State.Current
+    }
+}
+
+test "a refusal or a broken answer is a failure" {
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 403 }]) } { assert check("1.0.0", false) is .Failed { .. } }
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "releases", status: 200, body: "<html>" }]) } { assert check("1.0.0", false) is .Failed { .. } }
+}

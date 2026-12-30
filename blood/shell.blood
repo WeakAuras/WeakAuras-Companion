@@ -1,0 +1,86 @@
+/// The desktop around the window: tray icon, dialogs, links, login item. See `native/shell.h`.
+namespace companion.shell
+
+pub shareable extern service Sys {
+    fn available() -> u32 = "wac_available"
+    fn claim(tag: [u8], link: [u8]) -> u32 = "wac_claim"
+    fn start() -> u32 = "wac_start"
+    fn stop() = "wac_stop"
+    fn attach(host: u64) = "wac_attach"
+    fn raise() = "wac_raise"
+    fn next(mut out: [u8], mut len: u32) -> u32 = "wac_next"
+    fn wake() = "wac_wake"
+    fn pick(purpose: u32, folder: u32, start: [u8]) -> u32 = "wac_pick"
+    fn open(folder: u32, target: [u8]) -> u32 = "wac_open"
+    fn notify(title: [u8], body: [u8]) = "wac_notify"
+    fn autostart_get() -> u32 = "wac_autostart_get"
+    fn autostart_set(on: u32) -> u32 = "wac_autostart_set"
+    fn register_links() -> u32 = "wac_register_links"
+    fn find_wow(mut out: [u8]) -> u32 = "wac_find_wow"
+}
+
+@derive(Eq)
+pub enum Event {
+    Open
+    Toggle
+    Hide
+    CheckApp
+    CheckAuras
+    Quit
+    Link { url: str }
+    Dropped { path: str }
+    Picked { purpose: Purpose, path: str }
+}
+
+/// What a dialog is for.
+@derive(Copy, Eq)
+pub enum Purpose {
+    WowFolder
+    BackupFolder
+    Gif
+}
+
+/// The next thing the desktop has to say. `.None` once there is nothing left.
+pub fn next() -> Option<Event> needs { Sys } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    loop {
+        let len: u32 = 0
+        let kind: u32 = Sys.next(mut buf, mut len)
+        if kind == 0 { return .None }
+        let text: str = std.text.from_utf8(buf[0..len.to_u64()].to_vec()) catch { std.Malformed { .. } => "" }
+        let e: Event = match kind {
+            1 => .Open
+            2 => .Toggle
+            3 => .Hide
+            4 => .CheckApp
+            5 => .CheckAuras
+            6 => .Quit
+            7 => .Link { url: text }
+            8 => .Dropped { path: text }
+            16 => .Picked { purpose: .WowFolder, path: text }
+            17 => .Picked { purpose: .BackupFolder, path: text }
+            18 => .Picked { purpose: .Gif, path: text }
+            _ => continue
+        }
+        return .Some(e)
+    }
+}
+
+pub fn pick(p: Purpose, start: str) needs { Sys } {
+    let _ = match p {
+        .WowFolder => Sys.pick(0, 1, start)
+        .BackupFolder => Sys.pick(1, 1, start)
+        .Gif => Sys.pick(2, 0, start)
+    }
+}
+
+pub fn open_url(url: str) needs { Sys } { let _ = Sys.open(0, url) }
+
+pub fn open_folder(path: str) needs { Sys } { let _ = Sys.open(1, path) }
+
+pub fn find_wow() -> Option<str> needs { Sys } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let len: u64 = Sys.find_wow(mut buf).to_u64()
+    if len == 0 { return .None }
+    (try std.text.from_utf8(buf[0..len].to_vec())).ok()
+}

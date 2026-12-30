@@ -1,0 +1,156 @@
+/// GIF search through KLIPY (https://docs.klipy.com). It takes the place of Tenor, whose API is gone.
+///
+/// Requests carry no `customer_id`: KLIPY doesn't need one to search, and without it there is
+/// nothing to follow a user by.
+namespace companion.klipy
+
+/// The project's app key, from https://partner.klipy.com. GIF search is hidden while this is empty.
+/// Leave it empty here: tools/build.mjs fills it in from `KLIPY_API_KEY`, and `WA_COMPANION_KLIPY_KEY`
+/// takes precedence while developing.
+pub const APP_KEY: str = ""
+
+const API: str = "https://api.klipy.com/api/v1"
+
+/// How many results fit the grid.
+pub const PER_PAGE: u64 = 12
+
+const MAX_THUMB: u64 = 2_097_152
+
+@derive(Eq)
+pub struct Hit {
+    pub slug: str
+    pub title: str
+    pub gif: str
+    pub thumb: str
+}
+
+pub struct Page {
+    pub hits: Vec<Hit> = []
+    pub more: bool = false
+}
+
+/// A result with its picture, as straight RGBA.
+@derive(Eq)
+pub struct Card {
+    pub hit: Hit
+    pub w: u64
+    pub h: u64
+    pub pixels: Vec<u8>
+}
+
+pub fn key() -> str needs { std.sys.Env } {
+    let given: str = std.sys.Env.var_non_empty("WA_COMPANION_KLIPY_KEY") ?? APP_KEY.clone()
+    given.trim()
+}
+
+/// Links in an answer are only followed to KLIPY's own media servers.
+pub fn is_media(url: str) -> bool {
+    for host in ["static", "static1", "static2"] { if url.starts_with("https://$host.klipy.com/") { return true } }
+    false
+}
+
+/// The first of `sizes` that has the format, as a link to the media servers.
+priv fn pick(file: std.json.Cursor, sizes: [str], format: str) -> Option<str> fails { std.json.Bad } {
+    for size in sizes {
+        let s = file.get_field(size)? ?? continue
+        if s.kind()? != std.json.Kind.Object { continue }
+        let f = s.get_field(format)? ?? continue
+        if f.kind()? != std.json.Kind.Object { continue }
+        let url: str = f.field("url")?.as_str()?
+        if is_media(url) { return .Some(url) }
+    }
+    .None
+}
+
+/// Reads a page of results. Ads and anything else that is not a GIF are left out.
+pub fn parse(body: [u8]) -> Page fails { std.json.Bad } {
+    let data = std.json.Cursor.new(body).field("data")?
+    let page: Page = Page {}
+    page.more = companion.json.flag(data, "has_next", false)?
+    let list = data.field("data")?
+    while list.next_elem()? is .Some(e) {
+        if companion.json.text(e, "type")? != "gif" { continue }
+        let file = e.get_field("file")? ?? continue
+        let gif: str = pick(file, ["hd", "md", "sm"], "gif")? ?? continue
+        let thumb: str = pick(file, ["sm", "xs", "md"], "jpg")? ?? continue
+        page.hits.push(Hit { slug: e.field("slug")?.as_str()?, title: companion.json.text(e, "title")?, gif, thumb })
+    }
+    page
+}
+
+/// KLIPY wants `xx_YY`.
+priv fn locale(lang: str) -> str {
+    match lang {
+        "de" => "de_DE"
+        "es" => "es_ES"
+        "fr" => "fr_FR"
+        "ru" => "ru_RU"
+        "tr" => "tr_TR"
+        "zh-cn" => "zh_CN"
+        _ => "en_US"
+    }
+}
+
+/// The address of a page of results; what's trending when `q` is empty.
+pub fn page_url(key: str, q: str, lang: str, page: u64) -> str {
+    let what: str = if q.is_empty() { "trending?" } else { "search?q=${companion.wago.url_part(q)}&" }
+    "$API/${companion.wago.url_part(key)}/gifs/${what}page=$page&per_page=$PER_PAGE&locale=${locale(lang)}&content_filter=medium&format_filter=gif,jpg"
+}
+
+/// Failures never repeat the address, since the key is part of it.
+priv fn get(url: str, max_bytes: u64) -> Vec<u8> needs { companion.net.Http } fails { companion.net.Unreachable } {
+    let got = companion.net.Http.send(companion.net.Request { url: url.clone(), max_bytes }) catch { companion.net.Unreachable { .. } => fail companion.net.Unreachable { reason: "KLIPY can't be reached" } }
+    match got.status {
+        200 => got.body
+        401 | 403 => fail companion.net.Unreachable { reason: "KLIPY refused the app key" }
+        429 => fail companion.net.Unreachable { reason: "Too many GIF searches right now, try again later" }
+        _ => fail companion.net.Unreachable { reason: "KLIPY answered ${got.status}" }
+    }
+}
+
+priv fn card(hit: Hit) -> Option<Card> needs { companion.net.Http } {
+    let bytes: Vec<u8> = (try get(hit.thumb, MAX_THUMB)).ok() ?? return .None
+    let p = (try image.decode(bytes, image.Caps { max_pixels: 4_194_304 })).ok() ?? return .None
+    .Some(Card { hit: hit.clone(), w: p.w.to_u64(), h: p.h.to_u64(), pixels: p.pixels })
+}
+
+/// One page with its pictures, which are fetched side by side. A picture that fails is left out.
+pub fn search(key: str, q: str, lang: str, page: u64) -> (Vec<Card>, bool) needs { companion.net.Http, std.tasks.Tasks } fails { companion.net.Unreachable } {
+    let body: Vec<u8> = get(page_url(key, q, lang, page), 8_388_608)?
+    let found: Page = parse(body) catch { std.json.Bad { .. } => fail companion.net.Unreachable { reason: "KLIPY's answer can't be read" } }
+    let cards: Vec<Card> = []
+    for c in move std.tasks.par_map(found.hits, card) { if move c is .Some(got) { cards.push(got) } }
+    (cards, found.more)
+}
+
+pub fn fetch(hit: Hit) -> Vec<u8> needs { companion.net.Http } fails { companion.net.Unreachable } {
+    if !is_media(hit.gif) { fail companion.net.Unreachable { reason: "KLIPY's answer can't be read" } }
+    get(hit.gif, companion.stopmotion.MAX_BYTES)?
+}
+
+/// Tells KLIPY a GIF was used, which its search ranking relies on. Nobody has to hear about a failure.
+pub fn share(key: str, q: str, hit: Hit) needs { companion.net.Http } {
+    let r = companion.net.Request { url: "$API/${companion.wago.url_part(key)}/gifs/share/${companion.wago.url_part(hit.slug)}", json: .Some("{\"q\":${std.json.encode(q)}}"), timeout_s: 10 }
+    let _ = try companion.net.Http.send(r)
+}
+
+/// A file name made from the title, or from the slug when the title has nothing usable, such as one
+/// in Greek. Different GIFs mustn't end up with one name. What follows the slug's `--` is left out,
+/// since KLIPY changes it with every search.
+pub fn file_name(hit: Hit) -> str {
+    let title: str = plain(hit.title.replace(" GIF", ""))
+    let stem: str = if title.is_empty() { plain(hit.slug.split("--")[0]) } else { title }
+    if stem.is_empty() { "klipy.gif" } else { "$stem.gif" }
+}
+
+/// Both come from the internet, so only letters, digits, spaces, dashes and underscores get through.
+priv fn plain(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        let ok: bool = (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 45 || u == 95
+        if ok { out.push_char(c) } else if u == 32 && !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+        if out.len() >= 60 { break }
+    }
+    out.trim()
+}

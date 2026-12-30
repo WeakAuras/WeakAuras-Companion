@@ -1,0 +1,96 @@
+/// Finds the Wago entries inside `WeakAuras.lua` and `Plater.lua`.
+namespace companion.savedvars
+
+/// The file is Lua, but its first variable is not the addon's.
+pub struct WrongRoot { found: str }
+
+priv const WAGO: str = "https://wago.io/"
+
+/// The slug in a Wago URL: the text between the host and the next `/`.
+pub fn slug_of(url: str) -> Option<str> {
+    let at: u64 = (url.find(WAGO) ?? return .None) + WAGO.len()
+    let end: u64 = url.find_from("/", at) ?? url.len()
+    if end == at { return .None }
+    .Some(url[at..end].clone())
+}
+
+/// A version is a number, or a string holding one; anything else is unknown.
+priv fn version_of(v: companion.lua.Scalar) -> Option<i64> {
+    match v {
+        .Number(n) => .Some(n.to_i64())
+        .Text(s) => .Some((std.num.parse_f64(s.trim()) ?? return .None).to_i64())
+        .Bool(b) => .Some(if b { 1 } else { 0 })
+        .Other => .None
+    }
+}
+
+priv fn text_of(v: companion.lua.Scalar) -> str {
+    match v {
+        .Text(s) => s.clone()
+        .Number(n) => if n == n.to_i64().to_f64() { "${n.to_i64()}" } else { "$n" }
+        _ => ""
+    }
+}
+
+/// Reads a table whose values are all entries of one kind. A Plater profile also holds the scripts
+/// and mods it uses.
+priv fn entries(src: [u8], mut at: u64, addon: companion.model.Addon, kind: companion.model.Kind, mut out: Vec<companion.model.Found>) fails { std.Malformed } {
+    if !companion.lua.open_table(src, mut at)? {
+        companion.lua.skip_value(src, mut at)?
+        return
+    }
+    let id_key: str = match addon {
+        .WeakAuras => "id"
+        .Plater => "Name"
+    }
+    let st = companion.lua.Fields.new()
+    while companion.lua.next_field(src, mut at, mut st)? is .Some(_) {
+        if !companion.lua.open_table(src, mut at)? {
+            companion.lua.skip_value(src, mut at)?
+            continue
+        }
+        let f = companion.model.Found { addon, kind, slug: "" }
+        let inner = companion.lua.Fields.new()
+        while companion.lua.next_field(src, mut at, mut inner)? is .Some(key) {
+            let .Text(k) = key else {
+                companion.lua.skip_value(src, mut at)?
+                continue
+            }
+            if k == id_key {
+                f.id = text_of(companion.lua.scalar(src, mut at)?)
+            } else if kind == .Profile && k == "script_data" {
+                entries(src, mut at, addon, .Script, mut out)?
+            } else if kind == .Profile && k == "hook_data" {
+                entries(src, mut at, addon, .Mod, mut out)?
+            } else {
+                match k {
+                    "version" => f.version = version_of(companion.lua.scalar(src, mut at)?)
+                    "semver" => f.semver = text_of(companion.lua.scalar(src, mut at)?)
+                    "ignoreWagoUpdate" => f.ignored = companion.lua.scalar(src, mut at)? is .Bool(true)
+                    "url" => f.slug = slug_of(text_of(companion.lua.scalar(src, mut at)?)) ?? ""
+                    _ => companion.lua.skip_value(src, mut at)?
+                }
+            }
+        }
+        if !f.slug.is_empty() { out.push(f) }
+    }
+}
+
+/// Every Wago entry in one saved variables file. The whole file has to be well formed, so a
+/// half-written file is refused instead of looking like a list of removed auras.
+pub fn parse(src: [u8], addon: companion.model.Addon) -> Vec<companion.model.Found> fails { std.Malformed, WrongRoot } {
+    let at: u64 = 0
+    let out: Vec<companion.model.Found> = []
+    let (root, list, kind) = match addon {
+        .WeakAuras => ("WeakAurasSaved", "displays", companion.model.Kind.Aura)
+        .Plater => ("PlaterDB", "profiles", companion.model.Kind.Profile)
+    }
+    let first: str = companion.lua.next_global(src, mut at)? ?? ""
+    if first != root || !companion.lua.open_table(src, mut at)? { fail WrongRoot { found: first } }
+    let st = companion.lua.Fields.new()
+    while companion.lua.next_field(src, mut at, mut st)? is .Some(key) {
+        if key is .Text(k) && k == list { entries(src, mut at, addon, kind, mut out)? } else { companion.lua.skip_value(src, mut at)? }
+    }
+    while companion.lua.next_global(src, mut at)? is .Some(_) { companion.lua.skip_value(src, mut at)? }
+    out
+}

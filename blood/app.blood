@@ -1,0 +1,698 @@
+/// The state of the window and what each message does to it.
+///
+/// Nothing here touches the disk, the network or the desktop. What has to happen is left in
+/// `State.jobs` and `State.asks`, and `main.blood` carries it out.
+namespace companion.app
+
+@derive(Copy, Eq)
+pub enum Page {
+    Main
+    StopMotion
+    Settings
+    Help
+    About
+}
+
+/// The dropdown that is open.
+@derive(Copy, Eq)
+pub enum Menu {
+    None
+    Version
+    Account
+    Lang
+    BackupSize
+}
+
+@derive(Copy, Eq)
+pub enum Overlay {
+    None
+    Report
+    Ready
+}
+
+/// What the desktop has to do.
+@derive(Eq)
+pub enum Ask {
+    Pick { purpose: companion.shell.Purpose, start: str }
+    Url { url: str }
+    Folder { path: str }
+    Notify { title: str, body: str }
+    Autostart { on: bool }
+    Raise
+    Preview { w: u64, h: u64, pixels: Vec<u8> }
+    /// The pictures of a page of GIFs, in the order of `Picker.hits`.
+    Cards { cards: Vec<companion.klipy.Card> }
+}
+
+/// The search for a GIF on KLIPY.
+pub struct Picker {
+    pub open: bool = false
+    pub draft: str = ""
+    /// What the results are for. Empty means what's trending.
+    pub q: str = ""
+    pub page: u64 = 1
+    pub turn: u64 = 0
+    pub hits: Vec<companion.klipy.Hit> = []
+    pub more: bool = false
+    pub busy: bool = false
+    pub error: str = ""
+}
+
+/// Why there can be no sync for the selection.
+@derive(Copy, Eq)
+pub enum Blocked {
+    NoVersion
+    NoAccount
+    NoAddon
+    /// No addon has saved anything for the account.
+    NoData
+}
+
+/// One line of the aura list, put together once instead of on every frame.
+pub struct Row {
+    pub slug: str
+    pub name: str
+    pub ignored: bool
+    pub outdated: bool
+    pub kind: str
+    pub author: str
+    pub from_wago: bool
+    pub have: str
+    pub latest: str
+    /// Only filled in while the row is open.
+    pub tip: str
+    pub modified_ms: i64
+}
+
+const MINUTE: u64 = 60_000_000_000
+
+pub struct Movie {
+    pub gif: Option<companion.stopmotion.Gif> = .None
+    pub data: Vec<u8> = []
+    pub choices: companion.stopmotion.Choices = companion.stopmotion.Choices {}
+    pub busy: bool = false
+    pub error: str = ""
+    /// The finished texture.
+    pub path: str = ""
+}
+
+pub struct State {
+    pub home: str = ""
+    /// False on systems without the desktop shim.
+    pub native: bool = false
+    /// True with a folder of its own, which leaves the registry alone.
+    pub portable: bool = false
+    pub settings: companion.settings.Settings = companion.settings.Settings {}
+    pub cache: companion.settings.Cache = companion.settings.Cache {}
+    pub autostart: bool = false
+    /// The versions of the game in the chosen folder. Empty when it isn't a WoW folder.
+    pub games: Vec<companion.worker.Game> = []
+    pub scanned: bool = false
+    pub addon: companion.model.Addon = .WeakAuras
+    pub page: Page = .Main
+    pub menu: Menu = .None
+    pub overlay: Overlay = .None
+    pub visible: bool = true
+    pub order: companion.sort.Order = companion.sort.Order {}
+    pub rows: Vec<Row> = []
+    /// The slug of the row that shows its details.
+    pub expanded: str = ""
+    /// The API key is being replaced, so its field is shown.
+    pub key_open: bool = false
+    pub stash: Vec<companion.model.Aura> = []
+    pub syncing: bool = false
+    /// The selection changed during a sync, so another one follows.
+    pub sync_again: bool = false
+    pub sync_after_scan: bool = false
+    pub updater: companion.updater.State = .Idle
+    pub told_update: bool = false
+    pub told_fresh: str = ""
+    pub notice: str = ""
+    pub wow_draft: str = ""
+    pub user_draft: str = ""
+    pub key_draft: str = ""
+    pub backup_draft: str = ""
+    pub movie: Movie = Movie {}
+    /// KLIPY's app key. Without one there is no search.
+    pub klipy_key: str = ""
+    pub picker: Picker = Picker {}
+    pub now_ns: u64 = 0
+    pub now_ms: i64 = 0
+    pub next_sync_ns: u64 = 0
+    pub next_update_ns: u64 = 0
+    pub quit: bool = false
+    pub jobs: Vec<companion.worker.Job> = []
+    pub asks: Vec<Ask> = []
+}
+
+pub enum Msg {
+    Go { page: Page }
+    Open { menu: Menu }
+    Show { overlay: Overlay }
+    Url { url: str }
+    Folder { path: str }
+    Pick { purpose: companion.shell.Purpose }
+    PickVersion { at: u64 }
+    PickAccount { at: u64 }
+    PickAddon { addon: companion.model.Addon }
+    PickLang { at: u64 }
+    PickBackupSize { at: u64 }
+    SortBy { column: companion.sort.Column }
+    Refresh
+    SyncDue
+    UpdateDue
+    Tick
+    WowDraft { text: str }
+    UserDraft { text: str }
+    KeyDraft { text: str }
+    BackupDraft { text: str }
+    SaveWow
+    SaveUser
+    SaveKey
+    SaveBackup
+    FlipOwn
+    FlipNotify
+    FlipAutostart
+    FlipMinimized
+    FlipBeta
+    FlipBackup
+    Reset
+    Expand { slug: str }
+    ChangeKey
+    ClearStash
+    DismissNotice
+    Scale { to: f64 }
+    FlipCoalesce
+    FlipSkip
+    SkipEvery { n: u64 }
+    MakeMovie
+    MovieBack
+    MovieRestart
+    PickerOpen
+    PickerClose
+    PickerDraft { text: str }
+    PickerSearch
+    PickerPage { page: u64 }
+    PickerTake { at: u64 }
+    CloseWindow
+    Desktop { event: companion.shell.Event }
+    Worker { done: companion.worker.Done }
+}
+
+pub fn State.game(s: State) -> Option<view companion.worker.Game> from { s } {
+    for i in 0..s.games.len() { if s.games[i].name == s.settings.version { return .Some(s.games[i]) } }
+    .None
+}
+
+pub fn State.valid(s: State) -> bool { !s.games.is_empty() }
+
+pub fn State.has_addon(s: State, a: companion.model.Addon) -> bool {
+    let .Some(g) = s.game() else { return false }
+    g.addons.contains(a)
+}
+
+/// What keeps the selection from being synced. `.None` when nothing does.
+pub fn State.blocked(s: State) -> Option<Blocked> {
+    let .Some(g) = s.game() else { return .Some(.NoVersion) }
+    let account: str = s.settings.account()
+    if account.is_empty() { return .Some(.NoAccount) }
+    if g.addons.is_empty() { return .Some(.NoAddon) }
+    for a in g.accounts { if a.name == account && a.has_data { return .None } }
+    .Some(.NoData)
+}
+
+/// The auras of the selected account, as of its last sync.
+pub fn State.shelf(s: State) -> Option<view companion.settings.Shelf> from { s } { s.cache.shelf(s.settings.version, s.settings.account()) }
+
+pub fn State.t(s: State, key: str) -> str { companion.i18n.t(s.settings.lang, key) }
+
+pub fn State.backup_dir(s: State) -> str {
+    if s.settings.backup_path.is_empty() { companion.settings.default_backup_dir(s.home) } else { s.settings.backup_path.clone() }
+}
+
+/// The name of a version folder as players know it.
+pub fn State.version_label(s: State, name: str) -> str {
+    if companion.wow.label_key(name) is .Some(key) { s.t(key) } else { name.clone() }
+}
+
+priv fn tip(a: companion.model.Aura) -> str {
+    let out: str = ""
+    if a.changelog is .Some(c) {
+        out = companion.sanitize.plain(c).trim()
+        if out.len() > 1500 { out = "${out[..std.text.floor_char_boundary(out, 1500)]}…" }
+        if !out.is_empty() { out.push("\n\n") }
+    }
+    let ids: Vec<str> = a.ids.clone()
+    ids.sort()
+    if ids.len() > 20 {
+        let more: u64 = ids.len() - 20
+        ids.truncate(20)
+        ids.push("… (+$more)")
+    }
+    out.push(std.text.join(ids, "\n"))
+    out
+}
+
+priv fn row_of(a: companion.model.Aura, open: bool) -> Row {
+    let have: str = if a.semver.is_empty() { "" } else { "v${a.semver}-${a.version ?? 0}" }
+    let latest: str = if a.wago_semver.is_empty() { "v${a.wago_version ?? 0}" } else { "v${a.wago_semver}" }
+    let from_wago: bool = !a.wago_id.is_empty()
+    Row { slug: a.slug.clone(), name: a.display_name(), ignored: a.ignored, outdated: a.is_outdated(), kind: a.kind.label(), author: a.author.clone(), from_wago, have, latest, tip: if open { tip(a) } else { "" }, modified_ms: a.modified_ms }
+}
+
+/// Fills the list again after the auras, the order, the selection or the open row changed.
+pub fn State.relist(mut s: State) {
+    let rows: Vec<Row> = []
+    if s.valid() && s.shelf() is .Some(shelf) {
+        let skipped: str = s.settings.skipped_author()
+        let shown: Vec<u64> = []
+        for i in 0..shelf.auras.len() { if shelf.auras[i].addon == s.addon && !shelf.auras[i].author.is_empty() && !shelf.auras[i].is_by(skipped) { shown.push(i) } }
+        companion.sort.sort(shelf.auras, mut shown, s.order)
+        for i in shown { rows.push(row_of(shelf.auras[i], !s.expanded.is_empty() && shelf.auras[i].slug == s.expanded)) }
+    }
+    s.rows = rows
+}
+
+priv fn save_settings(mut s: State) {
+    if !s.home.is_empty() { s.jobs.push(.SaveSettings { home: s.home.clone(), settings: s.settings.clone() }) }
+}
+
+priv fn save_cache(mut s: State) {
+    if !s.home.is_empty() { s.jobs.push(.SaveCache { home: s.home.clone(), cache: s.cache.clone() }) }
+}
+
+/// Hands the updates and the list of imports to the game.
+priv fn write_addon(mut s: State) {
+    let .Some(g) = s.game() else { return }
+    if g.addons.is_empty() { return }
+    let addons: Vec<companion.model.Addon> = g.addons.clone()
+    let ready: Vec<companion.model.Aura> = []
+    let skipped: str = s.settings.skipped_author()
+    if s.shelf() is .Some(shelf) { for a in shelf.auras { if a.encoded.is_some() && !a.is_by(skipped) { ready.push(a.clone()) } } }
+    s.jobs.push(.Write { root: s.settings.wow_path.clone(), version: s.settings.version.clone(), addons, auras: ready, stash: s.stash.clone() })
+}
+
+/// Looks at the game's folder again, and then asks Wago.
+priv fn rescan(mut s: State) {
+    s.sync_after_scan = true
+    s.jobs.push(.Scan { root: s.settings.wow_path.clone() })
+}
+
+priv fn begin_sync(mut s: State) {
+    if s.syncing {
+        s.sync_again = true
+        return
+    }
+    if s.blocked().is_some() { return }
+    let .Some(g) = s.game() else { return }
+    let addons: Vec<companion.model.Addon> = g.addons.clone()
+    let auras: Vec<companion.model.Aura> = []
+    if s.shelf() is .Some(shelf) { auras = shelf.auras.clone() }
+    s.syncing = true
+    s.next_sync_ns = 0
+    let job = companion.wago.Job { root: s.settings.wow_path.clone(), version: s.settings.version.clone(), account: s.settings.account(), addons, auras, api_key: s.settings.wago_api_key.clone(), skipped_author: s.settings.skipped_author() }
+    s.jobs.push(.Sync { job })
+    if s.settings.backup {
+        s.jobs.push(.Backup { root: s.settings.wow_path.clone(), dir: s.backup_dir(), make_dir: s.settings.backup_path.is_empty(), max_mb: s.settings.backup_max_mb, marks: s.cache.backups.clone() })
+    }
+}
+
+/// Keeps the selection on things that exist: a version, an account and an installed addon.
+priv fn settle(mut s: State) {
+    if !s.valid() { return }
+    let before: str = "${s.settings.version}/${s.settings.account()}"
+    if s.game().is_none() { s.settings.version = s.games[0].name.clone() }
+    let names: Vec<str> = []
+    let addons: Vec<companion.model.Addon> = []
+    if s.game() is .Some(g) {
+        for a in g.accounts { names.push(a.name.clone()) }
+        addons = g.addons.clone()
+    }
+    if !names.contains(s.settings.account()) {
+        if names.is_empty() { let _ = s.settings.accounts.remove(s.settings.version) } else { s.settings.accounts.insert(s.settings.version.clone(), names[0].clone()) }
+    }
+    if !addons.is_empty() && !addons.contains(s.addon) { s.addon = addons[0] }
+    if "${s.settings.version}/${s.settings.account()}" != before { save_settings(mut s) }
+}
+
+priv fn set_wow(mut s: State, path: str) {
+    s.settings.wow_path = path.replace("\\", "/").trim()
+    s.wow_draft = path.trim()
+    s.games = []
+    s.scanned = false
+    save_settings(mut s)
+    s.relist()
+    rescan(mut s)
+}
+
+priv fn set_backup(mut s: State, path: str) {
+    let to: str = path.replace("\\", "/").trim()
+    s.settings.backup_path = if to == companion.settings.default_backup_dir(s.home).replace("\\", "/") { "" } else { to }
+    s.backup_draft = show_path(s.backup_dir())
+    save_settings(mut s)
+}
+
+/// Windows users expect backslashes.
+pub fn show_path(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+priv fn read_gif(mut s: State, path: str) {
+    s.movie = Movie { busy: true }
+    s.page = .StopMotion
+    s.jobs.push(.ReadGif { path: path.clone() })
+}
+
+priv fn search(mut s: State, page: u64) {
+    if s.klipy_key.is_empty() { return }
+    s.picker.page = page
+    s.picker.turn += 1
+    s.picker.busy = true
+    s.picker.error = ""
+    s.jobs.push(.SearchGif { key: s.klipy_key.clone(), q: s.picker.q.clone(), lang: s.settings.lang.clone(), page, turn: s.picker.turn })
+}
+
+priv fn raise(mut s: State) {
+    s.visible = true
+    s.asks.push(.Raise)
+}
+
+/// The state right after the start. `settings` is `.None` on the first run.
+pub fn start(move s: State, move saved: Option<companion.settings.Settings>, found_wow: Option<str>) -> State {
+    let first: bool = saved.is_none()
+    if move saved is .Some(given) { s.settings = given }
+    if s.settings.wow_path.is_empty() && found_wow is .Some(path) { s.settings.wow_path = path.replace("\\", "/") }
+    s.wow_draft = show_path(s.settings.wow_path)
+    s.user_draft = s.settings.wago_username.clone()
+    s.key_draft = s.settings.wago_api_key.clone()
+    s.backup_draft = show_path(s.backup_dir())
+    // Hidden only where the tray icon can bring it back.
+    s.visible = !(s.settings.start_minimized && s.native)
+    if first { save_settings(mut s) }
+    rescan(mut s)
+    s.updater = .Checking
+    s.jobs.push(.CheckUpdate { beta: s.settings.beta })
+    s
+}
+
+priv fn on_desktop(mut s: State, move e: companion.shell.Event) {
+    match move e {
+        .Open => raise(mut s)
+        .Toggle => { if s.visible { s.visible = false } else { raise(mut s) } }
+        .Hide => { s.visible = false }
+        .CheckApp => update(mut s, .UpdateDue)
+        .CheckAuras => update(mut s, .Refresh)
+        .Quit => { s.quit = true }
+        .Link { url } => {
+            let .Some(slug) = companion.wago.push_slug(url) else { return }
+            for a in s.stash { if a.slug == slug { return } }
+            s.jobs.push(.Push { who: companion.wago.Identity { account: s.settings.account(), api_key: s.settings.wago_api_key.clone() }, slug })
+        }
+        .Dropped { path } => { if s.page == .StopMotion { read_gif(mut s, path) } }
+        .Picked { purpose, path } => match purpose {
+            .WowFolder => set_wow(mut s, path)
+            .BackupFolder => set_backup(mut s, path)
+            .Gif => read_gif(mut s, path)
+        }
+    }
+}
+
+priv fn on_worker(mut s: State, move d: companion.worker.Done) {
+    match move d {
+        .Scanned { root, games } => {
+            // An answer about a folder that has been replaced meanwhile.
+            if root != s.settings.wow_path { return }
+            s.games = games
+            s.scanned = true
+            settle(mut s)
+            s.relist()
+            if s.sync_after_scan {
+                s.sync_after_scan = false
+                begin_sync(mut s)
+            }
+            // Without a sync nothing else would look again.
+            if !s.syncing { s.next_sync_ns = s.now_ns + 30 * MINUTE }
+        }
+        .Synced { version, account, outcome } => {
+            s.syncing = false
+            s.next_sync_ns = s.now_ns + (if outcome.retry_soon { 30 } else { 60 }) * MINUTE
+            if outcome.unreadable { s.notice = s.t("app.main.errorSavedvariable") } else if outcome.retry_soon { s.notice = s.t("app.main.errorWagoAnswer") }
+            if !outcome.unreadable {
+                let selected: bool = version == s.settings.version && account == s.settings.account()
+                let news: str = std.text.join(outcome.fresh, "\n")
+                s.cache.put(companion.settings.Shelf { version, account, auras: outcome.auras, updated_ms: s.now_ms })
+                save_cache(mut s)
+                if selected {
+                    s.relist()
+                    write_addon(mut s)
+                }
+                if s.settings.notify && !news.is_empty() && news != s.told_fresh {
+                    s.told_fresh = news.clone()
+                    s.asks.push(.Notify { title: "New update ready to install", body: news })
+                }
+            }
+            if s.sync_again {
+                s.sync_again = false
+                begin_sync(mut s)
+            }
+        }
+        .Wrote => {}
+        .BackedUp { marks, errors } => {
+            if marks != s.cache.backups {
+                s.cache.backups = marks
+                save_cache(mut s)
+            }
+            if !errors.is_empty() { s.notice = errors[0].clone() }
+        }
+        .Pushed { auras } => {
+            let added: bool = false
+            for a in move auras { if companion.wago.stash_add(mut s.stash, a) { added = true } }
+            if added {
+                write_addon(mut s)
+                s.overlay = .Ready
+            }
+        }
+        .Update { state } => {
+            s.updater = state
+            s.next_update_ns = s.now_ns + 120 * MINUTE
+            if s.updater is .Available { version } && !s.told_update {
+                s.told_update = true
+                s.asks.push(.Notify { title: s.t("app.main.updatefound"), body: "WeakAuras Companion $version is available for download." })
+            }
+        }
+        .Failed { what } => { s.notice = what }
+        .Found { turn, cards, more } => {
+            if turn != s.picker.turn { return }
+            s.picker.busy = false
+            s.picker.more = more
+            s.picker.hits = []
+            for c in cards { s.picker.hits.push(c.hit.clone()) }
+            s.asks.push(.Cards { cards })
+        }
+        .SearchFailed { turn, what } => {
+            if turn != s.picker.turn { return }
+            s.picker.busy = false
+            s.picker.error = what
+        }
+        .GifRead { gif, data, coalesce } => {
+            let choices = companion.stopmotion.Choices { coalesce }
+            choices.scaling = companion.stopmotion.fitting_scale(gif, choices)
+            s.movie = Movie { gif: .Some(gif), data, choices }
+        }
+        .GifMade { path, w, h, preview, aura } => {
+            s.movie.busy = false
+            s.movie.path = path
+            s.asks.push(.Preview { w, h, pixels: preview })
+            // A second try replaces the first one's aura.
+            s.stash.retain({ a => a.slug != aura.slug })
+            s.stash.push(aura)
+            write_addon(mut s)
+        }
+        .GifFailed { what } => {
+            s.movie.busy = false
+            s.movie.error = what
+        }
+    }
+}
+
+pub fn update(mut s: State, move m: Msg) {
+    match move m {
+        .Go { page } => {
+            s.page = page
+            s.menu = .None
+        }
+        .Open { menu } => { s.menu = if s.menu == menu { .None } else { menu } }
+        .Show { overlay } => { s.overlay = overlay }
+        .Url { url } => s.asks.push(.Url { url })
+        .Folder { path } => s.asks.push(.Folder { path })
+        .Pick { purpose } => {
+            let start: str = match purpose {
+                .WowFolder => s.settings.wow_path.clone()
+                .BackupFolder => s.backup_dir()
+                .Gif => ""
+            }
+            s.asks.push(.Pick { purpose, start })
+        }
+        .PickVersion { at } => {
+            s.menu = .None
+            if at >= s.games.len() { return }
+            s.settings.version = s.games[at].name.clone()
+            settle(mut s)
+            save_settings(mut s)
+            s.relist()
+            rescan(mut s)
+        }
+        .PickAccount { at } => {
+            s.menu = .None
+            let name: str = ""
+            if s.game() is .Some(g) && at < g.accounts.len() { name = g.accounts[at].name.clone() }
+            if name.is_empty() { return }
+            s.settings.accounts.insert(s.settings.version.clone(), name)
+            save_settings(mut s)
+            s.relist()
+            rescan(mut s)
+        }
+        .PickAddon { addon } => {
+            if s.has_addon(addon) {
+                s.addon = addon
+                s.relist()
+            }
+        }
+        .PickLang { at } => {
+            s.menu = .None
+            if at < companion.i18n.CHOICES.len() { s.settings.lang = companion.i18n.CHOICES[at].0.clone() }
+            save_settings(mut s)
+        }
+        .PickBackupSize { at } => {
+            s.menu = .None
+            if at < companion.settings.BACKUP_SIZES.len() { s.settings.backup_max_mb = companion.settings.BACKUP_SIZES[at] }
+            save_settings(mut s)
+        }
+        .SortBy { column } => {
+            s.order = s.order.clicked(column)
+            s.relist()
+        }
+        .Refresh | .SyncDue => rescan(mut s)
+        .UpdateDue => {
+            s.next_update_ns = 0
+            s.updater = .Checking
+            s.jobs.push(.CheckUpdate { beta: s.settings.beta })
+        }
+        .Tick => {}
+        .WowDraft { text } => { s.wow_draft = text }
+        .UserDraft { text } => { s.user_draft = text }
+        .KeyDraft { text } => { s.key_draft = text }
+        .BackupDraft { text } => { s.backup_draft = text }
+        .SaveWow => {
+            let path: str = s.wow_draft.clone()
+            set_wow(mut s, path)
+        }
+        .SaveUser => {
+            s.settings.wago_username = s.user_draft.trim()
+            s.user_draft = s.settings.wago_username.clone()
+            save_settings(mut s)
+            s.relist()
+        }
+        .SaveKey => {
+            s.key_draft = s.key_draft.trim()
+            // A key that can't be right is kept out of the settings and of requests.
+            if companion.settings.valid_api_key(s.key_draft) {
+                s.settings.wago_api_key = s.key_draft.clone()
+                s.key_open = false
+                save_settings(mut s)
+            }
+        }
+        .SaveBackup => {
+            let path: str = s.backup_draft.clone()
+            set_backup(mut s, path)
+        }
+        .FlipOwn => {
+            s.settings.ignore_own_auras = !s.settings.ignore_own_auras
+            save_settings(mut s)
+            s.relist()
+        }
+        .FlipNotify => {
+            s.settings.notify = !s.settings.notify
+            save_settings(mut s)
+        }
+        .FlipAutostart => {
+            s.autostart = !s.autostart
+            s.asks.push(.Autostart { on: s.autostart })
+        }
+        .FlipMinimized => {
+            s.settings.start_minimized = !s.settings.start_minimized
+            save_settings(mut s)
+        }
+        .FlipBeta => {
+            s.settings.beta = !s.settings.beta
+            save_settings(mut s)
+            update(mut s, .UpdateDue)
+        }
+        .FlipBackup => {
+            s.settings.backup = !s.settings.backup
+            save_settings(mut s)
+        }
+        .Reset => {
+            s.settings = companion.settings.Settings {}
+            s.cache = companion.settings.Cache {}
+            s.games = []
+            s.scanned = false
+            s.wow_draft = ""
+            s.user_draft = ""
+            s.key_draft = ""
+            s.backup_draft = show_path(s.backup_dir())
+            s.notice = s.t("app.main.settingswiped")
+            save_settings(mut s)
+            save_cache(mut s)
+            s.relist()
+        }
+        .Expand { slug } => {
+            s.expanded = if s.expanded == slug { "" } else { slug }
+            s.relist()
+        }
+        .ChangeKey => {
+            s.key_open = true
+            s.key_draft = ""
+        }
+        .ClearStash => {
+            s.stash = []
+            s.overlay = .None
+            write_addon(mut s)
+        }
+        .DismissNotice => { s.notice = "" }
+        .Scale { to } => { s.movie.choices.scaling = to }
+        .FlipCoalesce => { s.movie.choices.coalesce = !s.movie.choices.coalesce }
+        .FlipSkip => { s.movie.choices.skip = !s.movie.choices.skip }
+        .SkipEvery { n } => { s.movie.choices.skip_every = std.num.max(std.num.min(n, 10), 2) }
+        .MakeMovie => {
+            if s.movie.busy || s.game().is_none() { return }
+            let gif = s.movie.gif.clone() ?? return
+            s.movie.busy = true
+            s.movie.error = ""
+            s.jobs.push(.MakeGif { root: s.settings.wow_path.clone(), version: s.settings.version.clone(), data: s.movie.data.clone(), gif, choices: s.movie.choices })
+        }
+        .MovieBack => { if s.movie.path.is_empty() { s.movie = Movie {} } else { s.movie.path = "" } }
+        .MovieRestart => { s.movie = Movie {} }
+        .PickerOpen => {
+            if s.klipy_key.is_empty() { return }
+            s.picker.open = true
+            if s.picker.hits.is_empty() && !s.picker.busy { search(mut s, 1) }
+        }
+        .PickerClose => { s.picker.open = false }
+        .PickerDraft { text } => { s.picker.draft = text }
+        .PickerSearch => {
+            s.picker.q = s.picker.draft.trim()
+            search(mut s, 1)
+        }
+        .PickerPage { page } => { if page >= 1 { search(mut s, page) } }
+        .PickerTake { at } => {
+            if at >= s.picker.hits.len() || s.movie.busy { return }
+            s.picker.open = false
+            s.movie = Movie { busy: true }
+            s.jobs.push(.FetchGif { hit: s.picker.hits[at].clone() })
+            // After the download, so nobody waits for it.
+            s.jobs.push(.ShareGif { key: s.klipy_key.clone(), q: s.picker.q.clone(), hit: s.picker.hits[at].clone() })
+        }
+        .CloseWindow => { s.quit = true }
+        .Desktop { event } => on_desktop(mut s, event)
+        .Worker { done } => on_worker(mut s, done)
+    }
+}

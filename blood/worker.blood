@@ -1,0 +1,166 @@
+/// The slow work: disk and network, away from the window's thread.
+///
+/// Each lane runs its jobs in order. Settings, cache and addon files are only written by the disk
+/// lane, so an older save never lands on a newer one. No lane waits for another, so neither a slow
+/// server nor a large GIF holds up a save.
+namespace companion.worker
+
+pub struct Account {
+    pub name: str
+    /// True when an addon we know has saved something for this account.
+    pub has_data: bool = false
+}
+
+/// One version of the game, with the addons it has.
+pub struct Game {
+    pub name: str
+    pub accounts: Vec<Account> = []
+    pub addons: Vec<companion.model.Addon> = []
+}
+
+pub enum Job {
+    Scan { root: str }
+    Write { root: str, version: str, addons: Vec<companion.model.Addon>, auras: Vec<companion.model.Aura>, stash: Vec<companion.model.Aura> }
+    Backup { root: str, dir: str, make_dir: bool, max_mb: u64, marks: Vec<companion.backup.Mark> }
+    SaveSettings { home: str, settings: companion.settings.Settings }
+    SaveCache { home: str, cache: companion.settings.Cache }
+    ReadGif { path: str }
+    MakeGif { root: str, version: str, data: Vec<u8>, gif: companion.stopmotion.Gif, choices: companion.stopmotion.Choices }
+    Sync { job: companion.wago.Job }
+    Push { who: companion.wago.Identity, slug: str }
+    CheckUpdate { beta: bool }
+    /// `turn` comes back with the answer, which tells a late one from the one that is wanted.
+    SearchGif { key: str, q: str, lang: str, page: u64, turn: u64 }
+    FetchGif { hit: companion.klipy.Hit }
+    ShareGif { key: str, q: str, hit: companion.klipy.Hit }
+}
+
+@derive(Copy, Eq)
+pub enum Lane {
+    Disk
+    /// Backups and GIFs, which keep a processor busy for a while.
+    Heavy
+    /// Syncs, which can take a minute.
+    Sync
+    /// Everything else on the network.
+    Side
+}
+
+pub enum Done {
+    Scanned { root: str, games: Vec<Game> }
+    /// Nothing to tell.
+    Wrote
+    BackedUp { marks: Vec<companion.backup.Mark>, errors: Vec<str> }
+    /// `data` is kept, so another try with other settings needs no second read.
+    GifRead { gif: companion.stopmotion.Gif, data: Vec<u8>, coalesce: bool = false }
+    GifMade { path: str, w: u64, h: u64, preview: Vec<u8>, aura: companion.model.Aura }
+    Synced { version: str, account: str, outcome: companion.wago.Outcome }
+    Pushed { auras: Vec<companion.model.Aura> }
+    Update { state: companion.updater.State }
+    /// Something went wrong that the user should know about.
+    Failed { what: str }
+    GifFailed { what: str }
+    Found { turn: u64, cards: Vec<companion.klipy.Card>, more: bool }
+    SearchFailed { turn: u64, what: str }
+}
+
+pub fn Job.lane(j: Job) -> Lane {
+    match j {
+        .Sync { .. } => .Sync
+        .Push { .. } | .CheckUpdate { .. } | .SearchGif { .. } | .FetchGif { .. } | .ShareGif { .. } => .Side
+        .Backup { .. } | .ReadGif { .. } | .MakeGif { .. } => .Heavy
+        .Scan { .. } | .Write { .. } | .SaveSettings { .. } | .SaveCache { .. } => .Disk
+    }
+}
+
+pub fn scan(root: str) -> Vec<Game> needs { std.sys.Fs } {
+    let out: Vec<Game> = []
+    for v in companion.wow.versions(root) {
+        let g: Game = Game { name: v.name.clone(), addons: companion.wow.installed(root, v.name) }
+        for name in v.accounts {
+            let has_data: bool = false
+            for addon in companion.model.Addon.ALL { if companion.wow.saved_variables(root, v.name, name, addon).is_some() { has_data = true } }
+            g.accounts.push(Account { name: name.clone(), has_data })
+        }
+        out.push(g)
+    }
+    out
+}
+
+/// The widest preview, in pixels.
+const PREVIEW: u32 = 1024
+
+priv fn preview(move sheet: image.Image) -> image.Image fails { image.Error } {
+    let longest: u32 = std.num.max(sheet.w, sheet.h)
+    if longest <= PREVIEW { return sheet }
+    image.resample(sheet, std.num.max(sheet.w * PREVIEW / longest, 1), std.num.max(sheet.h * PREVIEW / longest, 1), .Bilinear)?
+}
+
+pub fn run(move job: Job) -> Done needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, companion.net.Http } {
+    match move job {
+        .Scan { root } => {
+            let games: Vec<Game> = scan(root)
+            .Scanned { root, games }
+        }
+        .Write { root, version, addons, auras, stash } => {
+            companion.addon.write(root, version, addons, auras, stash) catch {
+                std.sys.IoError { path, .. } => return .Failed { what: "Could not write $path" }
+                companion.addon.NoAddonsFolder {} => return .Failed { what: "There is no AddOns folder in $root/$version" }
+            }
+            .Wrote
+        }
+        .Backup { root, dir, make_dir, max_mb, marks } => {
+            let errors: Vec<str> = companion.backup.run(root, dir, make_dir, max_mb, mut marks)
+            .BackedUp { marks, errors }
+        }
+        .SaveSettings { home, settings } => {
+            companion.settings.save(home, settings) catch { std.sys.IoError { path, .. } => return .Failed { what: "Could not save $path" } }
+            .Wrote
+        }
+        .SaveCache { home, cache } => {
+            companion.settings.save_cache(home, cache) catch { std.sys.IoError { path, .. } => return .Failed { what: "Could not save $path" } }
+            .Wrote
+        }
+        .ReadGif { path } => {
+            let data: Vec<u8> = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path, companion.stopmotion.MAX_BYTES) catch { std.sys.IoError { .. } => return .GifFailed { what: "Could not read $path" } })
+            // The path comes from the system, so on Windows it has backslashes.
+            let name: str = std.path.file_name_in(std.path.host_flavor(), path) catch { std.NotFound { .. } => return .GifFailed { what: "Could not read $path" } }
+            let gif = companion.stopmotion.inspect(name, data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() } }
+            .GifRead { gif, data }
+        }
+        .MakeGif { root, version, data, gif, choices } => {
+            let made = companion.stopmotion.make(root, version, data, gif, choices) catch {
+                companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() }
+                std.sys.IoError { path, .. } => return .GifFailed { what: "Could not write $path" }
+                companion.addon.NoAddonsFolder {} => return .GifFailed { what: "There is no AddOns folder in $root/$version" }
+            }
+            let small: image.Image = preview(move made.sheet) catch { _ => image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] } }
+            .GifMade { path: made.path, w: small.w.to_u64(), h: small.h.to_u64(), preview: small.pixels, aura: made.aura }
+        }
+        .Sync { job } => {
+            let version: str = job.version.clone()
+            let account: str = job.account.clone()
+            let outcome: companion.wago.Outcome = companion.wago.sync(move job)
+            .Synced { version, account, outcome }
+        }
+        .Push { who, slug } => {
+            let auras: Vec<companion.model.Aura> = companion.wago.push(who, slug) catch { companion.net.Unreachable { reason } => return .Failed { what: "Could not get $slug from Wago: $reason" } }
+            if auras.is_empty() { return .Failed { what: "Wago has no aura called $slug" } }
+            .Pushed { auras }
+        }
+        .CheckUpdate { beta } => .Update { state: companion.updater.check(companion.version.APP, beta) }
+        .SearchGif { key, q, lang, page, turn } => {
+            let got = companion.klipy.search(key, q, lang, page) catch { companion.net.Unreachable { reason } => return .SearchFailed { turn, what: reason.clone() } }
+            .Found { turn, cards: got.0, more: got.1 }
+        }
+        .ShareGif { key, q, hit } => {
+            companion.klipy.share(key, q, hit)
+            .Wrote
+        }
+        .FetchGif { hit } => {
+            let data: Vec<u8> = companion.klipy.fetch(hit) catch { companion.net.Unreachable { reason } => return .GifFailed { what: reason.clone() } }
+            let gif = companion.stopmotion.inspect(companion.klipy.file_name(hit), data) catch { companion.stopmotion.Unusable { reason } => return .GifFailed { what: reason.clone() } }
+            .GifRead { gif, data, coalesce: true }
+        }
+    }
+}

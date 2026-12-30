@@ -1,0 +1,157 @@
+/// The program: one window, one tray icon and four lanes of slow work.
+namespace companion
+
+@derive(Copy, Eq)
+struct Only {}
+
+struct Shown {
+    app: companion.app.State
+    images: companion.view.Images = companion.view.Images {}
+}
+
+const LINK: str = "weakauras-companion://"
+
+/// The link this run was started with, if any.
+priv fn started_with() -> str needs { std.sys.Env } {
+    for a in std.os.args() { if a.lower().starts_with(LINK) { return a.clone() } }
+    ""
+}
+
+/// Works through one lane until it is closed.
+priv fn work(todo: std.sync.Channel<companion.worker.Job>, done: std.sync.Channel<companion.worker.Done>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, companion.net.Http, companion.shell.Sys } {
+    loop {
+        let job: companion.worker.Job = todo.recv() catch { std.sync.ChannelClosed {} => return }
+        let _ = done.send(companion.worker.run(move job))
+        companion.shell.Sys.wake()
+    }
+}
+
+/// Carries out what the state asked of the desktop.
+priv fn carry_out(mut r: ui.app.Runner<Only, companion.app.Msg>, mut s: Shown) needs { ui.WindowHost, companion.shell.Sys } {
+    for ask in move std.mem.replace(mut s.app.asks, []) {
+        match move ask {
+            .Pick { purpose, start } => companion.shell.pick(purpose, start)
+            .Url { url } => companion.shell.open_url(url)
+            .Folder { path } => companion.shell.open_folder(path)
+            .Notify { title, body } => companion.shell.Sys.notify(title, body)
+            .Autostart { on } => {
+                let _ = companion.shell.Sys.autostart_set(if on { 1 } else { 0 })
+                // What the system says now is what the checkbox shows.
+                s.app.autostart = companion.shell.Sys.autostart_get() == 1
+            }
+            .Raise => companion.shell.Sys.raise()
+            .Preview { w: width, h: height, pixels } => { let _ = r.with_window(Only {}) { mut w => companion.view.show_preview(mut s.images, mut w, pixels, width, height) } }
+            .Cards { cards } => { let _ = r.with_window(Only {}) { mut w => companion.view.show_cards(mut s.images, mut w, cards) } }
+        }
+        r.invalidate_all()
+    }
+}
+
+priv fn on_msg(mut s: Shown, move msg: companion.app.Msg, mut _cmds: ui.Cmds<companion.app.Msg>) { companion.app.update(mut s.app, move msg) }
+
+priv fn begin(link: str) -> companion.app.State needs { std.sys.Env, std.sys.Fs, companion.shell.Sys } {
+    let native: bool = companion.shell.Sys.available() == 1
+    let portable: bool = std.sys.Env.var_non_empty("WA_COMPANION_HOME").is_some()
+    let home: str = companion.settings.home() ?? ""
+    let state = companion.app.State { home: home.clone(), native, portable, cache: companion.settings.load_cache(home), klipy_key: companion.klipy.key() }
+    let saved: Option<companion.settings.Settings> = companion.settings.load(home)
+    let found: Option<str> = .None
+    if !portable {
+        // Settings of the Electron version are read once and left as they are.
+        if saved.is_none() && companion.settings.app_data() is .Some(dir) { saved = companion.settings.import(dir) }
+        found = companion.shell.find_wow()
+        let _ = companion.shell.Sys.register_links()
+        state.autostart = companion.shell.Sys.autostart_get() == 1
+    }
+    let s = companion.app.start(move state, move saved, found)
+    if !link.is_empty() { companion.app.update(mut s, .Desktop { event: .Link { url: link.clone() } }) }
+    s
+}
+
+priv fn run() -> u8 needs { ui.WindowHost, companion.shell.Sys, companion.net.Http, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc } {
+    let link: str = started_with()
+    // A portable copy has a folder of its own, so it may run next to the installed one.
+    if companion.shell.Sys.claim(companion.settings.home() ?? "", link) == 0 { return 0 }
+    let s = Shown { app: begin(link) }
+    let tray: bool = s.app.native && companion.shell.Sys.start() == 1
+    // Without a tray icon there would be no way back to a hidden window.
+    if !tray { s.app.visible = true }
+
+    let disk: std.sync.Channel<companion.worker.Job> = std.sync.Channel.unbounded()
+    let heavy: std.sync.Channel<companion.worker.Job> = std.sync.Channel.unbounded()
+    let sync: std.sync.Channel<companion.worker.Job> = std.sync.Channel.unbounded()
+    let side: std.sync.Channel<companion.worker.Job> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<companion.worker.Done> = std.sync.Channel.unbounded()
+    let failed: bool = false
+    scope {
+        let writer = fork { work(disk, done) }
+        let maker = fork { work(heavy, done) }
+        let syncer = fork { work(sync, done) }
+        let helper = fork { work(side, done) }
+
+        let r = ui.app.Runner.open<Only, companion.app.Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        let ready: bool = false
+        while r.next(mut s, { s, mut sh => {
+            let kind: ui.app.WindowKind = .Standard { initial_size: ui.Size { w: 940.0, h: 720.0 }, min: .Some(ui.Size { w: 940.0, h: 600.0 }), close: .Ask, visible: s.app.visible }
+            sh.window_with(Only {}, "WeakAuras Companion", ui.app.WindowSpec { kind, capacity: 4096 })
+            sh.on_close(.CloseWindow)
+            sh.on_quit(.CloseWindow)
+            if s.app.next_sync_ns > 0 { sh.at("sync", s.app.next_sync_ns, .SyncDue) }
+            if s.app.next_update_ns > 0 { sh.at("update", s.app.next_update_ns, .UpdateDue) }
+            // Keeps "5 minutes ago" true. Without the shim nothing wakes the loop for finished work.
+            if s.app.native { sh.every("clock", std.time.seconds(30), .Tick) } else { sh.every("poll", std.time.millis(200), .Tick) }
+        } }, { _, s, mut v => companion.view.draw(s.app, s.images, mut v) }, on_msg) {
+            if !r.is_open(Only {}) {
+                failed = true
+                break
+            }
+            if !ready {
+                ready = true
+                companion.shell.Sys.attach(r.window_handle(Only {}))
+                let _ = r.with_window(Only {}) { mut w => { s.images = companion.view.load(mut w) } }
+                r.invalidate_all()
+            }
+            s.app.now_ns = r.now_ns()
+            s.app.now_ms = std.sys.Clock.wall().ns / 1_000_000
+            while companion.shell.next() is .Some(event) { let _ = r.send(mut s, Only {}, .Desktop { event }, on_msg) }
+            loop {
+                let got: companion.worker.Done = match move done.try_recv() {
+                    .Ok(d) => d
+                    .Err(_) => break
+                }
+                let _ = r.send(mut s, Only {}, .Worker { done: got }, on_msg)
+            }
+            for job in move std.mem.replace(mut s.app.jobs, []) {
+                let _ = match job.lane() {
+                    .Disk => disk.send(move job)
+                    .Heavy => heavy.send(move job)
+                    .Sync => sync.send(move job)
+                    .Side => side.send(move job)
+                }
+            }
+            carry_out(mut r, mut s)
+            if s.app.quit { break }
+        }
+        companion.shell.Sys.stop()
+        // Settings, the addon and backups are written to the end. A download isn't worth waiting for.
+        disk.close()
+        heavy.close()
+        writer.join_ok()
+        maker.join_ok()
+        std.os.exit(if failed { 1 } else { 0 })
+        sync.close()
+        side.close()
+        syncer.join_ok()
+        helper.join_ok()
+    }
+    std.sync.Channel.release(move disk)
+    std.sync.Channel.release(move heavy)
+    std.sync.Channel.release(move sync)
+    std.sync.Channel.release(move side)
+    std.sync.Channel.release(move done)
+    0
+}
+
+pub fn main() -> u8 { provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, ui.WindowHost, companion.shell.Sys, std.tasks.PoolTasks, std.os.Libc } { provide { companion.net.Http.Curl(companion.net.curl_path()) } { run() } } }

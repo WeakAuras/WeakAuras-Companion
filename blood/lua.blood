@@ -1,0 +1,290 @@
+/// A reader for the data-only Lua that WoW writes into SavedVariables. It never runs code: it
+/// walks tables, strings, numbers and names, and refuses everything else.
+namespace companion.lua
+
+/// Deep enough for any addon, shallow enough for the native stack.
+const MAX_DEPTH: u64 = 200
+
+@derive(Eq)
+pub enum Key {
+    Text(str)
+    Other
+    Positional
+}
+
+@derive(Eq)
+pub enum Scalar {
+    Text(str)
+    Number(f64)
+    Bool(bool)
+    Other
+}
+
+/// The state of one `{ .. }` walk: whether the next field needs a separator before it.
+pub struct Fields {
+    priv started: bool = false
+}
+
+pub fn Fields.new() -> Fields {
+    Fields {}
+}
+
+priv fn peek(src: [u8], at: u64) -> u8 { if at < src.len() { src[at] } else { 0 } }
+
+priv fn is_name_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The number of `=` in a long bracket opening at `at`, or `.None` when there is none.
+priv fn long_bracket(src: [u8], at: u64) -> Option<u64> {
+    if peek(src, at) != '[' { return .None }
+    let i: u64 = at + 1
+    while peek(src, i) == '=' { i += 1 }
+    if peek(src, i) == '[' { .Some(i - at - 1) } else { .None }
+}
+
+/// Reads a long bracket and answers the range of its contents.
+priv fn long_body(src: [u8], mut at: u64, level: u64) -> (u64, u64) fails { std.Malformed } {
+    let from: u64 = at + level + 2
+    let i: u64 = from
+    while i < src.len() {
+        if src[i] == ']' {
+            let j: u64 = i + 1
+            while peek(src, j) == '=' { j += 1 }
+            if j - i - 1 == level && peek(src, j) == ']' {
+                at = j + 1
+                return (from, i)
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    fail std.Malformed { at }
+}
+
+/// Skips whitespace and comments.
+pub fn skip_space(src: [u8], mut at: u64) fails { std.Malformed } {
+    while at < src.len() {
+        let c: u8 = src[at]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            at += 1
+        } else if c == '-' && peek(src, at + 1) == '-' {
+            at += 2
+            if long_bracket(src, at) is .Some(level) {
+                let _ = long_body(src, mut at, level)?
+            } else {
+                while at < src.len() && src[at] != '\n' { at += 1 }
+            }
+        } else {
+            return
+        }
+    }
+}
+
+/// Reads a dotted name such as `nil` or `math.huge`.
+priv fn name(src: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let from: u64 = at
+    if !is_name_start(peek(src, at)) { fail std.Malformed { at } }
+    while is_name_start(peek(src, at)) || is_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
+    std.text.from_utf8_slice(src[from..at])?
+}
+
+priv fn number(src: [u8], mut at: u64) -> f64 fails { std.Malformed } {
+    let from: u64 = at
+    if peek(src, at) == '0' && (peek(src, at + 1) == 'x' || peek(src, at + 1) == 'X') {
+        at += 2
+        let n: f64 = 0.0
+        let digits: u64 = at
+        loop {
+            let c: u8 = peek(src, at)
+            let d: u8 = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { break }
+            n = n * 16.0 + d.to_f64()
+            at += 1
+        }
+        if at == digits { fail std.Malformed { at: from } }
+        return n
+    }
+    while is_digit(peek(src, at)) || peek(src, at) == '.' { at += 1 }
+    if peek(src, at) == 'e' || peek(src, at) == 'E' {
+        at += 1
+        if peek(src, at) == '+' || peek(src, at) == '-' { at += 1 }
+        while is_digit(peek(src, at)) { at += 1 }
+    }
+    let text: str = std.text.from_utf8_slice(src[from..at])?
+    std.num.parse_f64(text) catch { _ => fail std.Malformed { at: from } }
+}
+
+/// Reads a quoted string. With `keep` false the bytes are checked and dropped.
+priv fn quoted(src: [u8], mut at: u64, keep: bool) -> std.bytes.Bytes fails { std.Malformed } {
+    let from: u64 = at
+    let quote: u8 = src[at]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    at += 1
+    loop {
+        if at >= src.len() { fail std.Malformed { at: from } }
+        let run: u64 = at
+        while at < src.len() && src[at] != quote && src[at] != '\\' && src[at] != '\n' { at += 1 }
+        if keep { out.push_bytes(src[run..at]) }
+        if at >= src.len() || src[at] == '\n' { fail std.Malformed { at: from } }
+        if src[at] == quote {
+            at += 1
+            break
+        }
+        at += 1
+        let c: u8 = peek(src, at)
+        if at >= src.len() { fail std.Malformed { at: from } }
+        if is_digit(c) {
+            let n: u64 = 0
+            let digits: u64 = 0
+            while digits < 3 && is_digit(peek(src, at)) {
+                n = n * 10 + (src[at] - '0').to_u64()
+                at += 1
+                digits += 1
+            }
+            if n > 255 { fail std.Malformed { at: from } }
+            if keep { out.push_byte(n.to_u8()) }
+        } else {
+            at += 1
+            if c == '\r' && peek(src, at) == '\n' { at += 1 }
+            let v: u8 = match c {
+                'n' => '\n'
+                'r' => '\r'
+                't' => '\t'
+                'a' => 7
+                'b' => 8
+                'v' => 11
+                'f' => 12
+                '\r' => '\n'
+                _ => c
+            }
+            if keep { out.push_byte(v) }
+        }
+    }
+    out
+}
+
+/// Reads `[key] =`, `key =` or nothing before a positional value. `.None` is the closing brace.
+pub fn next_field(src: [u8], mut at: u64, mut st: Fields) -> Option<Key> fails { std.Malformed } {
+    skip_space(src, mut at)?
+    if st.started && (peek(src, at) == ',' || peek(src, at) == ';') {
+        at += 1
+        skip_space(src, mut at)?
+    } else if st.started && peek(src, at) != '}' {
+        fail std.Malformed { at }
+    }
+    st.started = true
+    let c: u8 = peek(src, at)
+    if c == '}' {
+        at += 1
+        return .None
+    }
+    if c == '[' && long_bracket(src, at).is_none() {
+        at += 1
+        let k: Scalar = scalar(src, mut at)?
+        skip_space(src, mut at)?
+        if peek(src, at) != ']' { fail std.Malformed { at } }
+        at += 1
+        skip_space(src, mut at)?
+        if peek(src, at) != '=' { fail std.Malformed { at } }
+        at += 1
+        return match move k {
+            .Text(s) => .Some(.Text(s))
+            _ => .Some(.Other)
+        }
+    }
+    if is_name_start(c) {
+        let after: u64 = at
+        let word: str = name(src, mut after)?
+        skip_space(src, mut after)?
+        if peek(src, after) == '=' && peek(src, after + 1) != '=' {
+            at = after + 1
+            return .Some(.Text(word))
+        }
+    }
+    .Some(.Positional)
+}
+
+/// Moves past `{`, or answers false and stays put when the value is not a table.
+pub fn open_table(src: [u8], mut at: u64) -> bool fails { std.Malformed } {
+    skip_space(src, mut at)?
+    if peek(src, at) != '{' { return false }
+    at += 1
+    true
+}
+
+priv fn term(src: [u8], mut at: u64, depth: u64, keep: bool) -> Scalar fails { std.Malformed } {
+    skip_space(src, mut at)?
+    if depth > MAX_DEPTH || at >= src.len() { fail std.Malformed { at } }
+    let c: u8 = src[at]
+    if c == '{' {
+        at += 1
+        let st: Fields = Fields {}
+        while next_field(src, mut at, mut st)? is .Some(_) { let _ = value(src, mut at, depth + 1, false)? }
+        return .Other
+    }
+    if c == '"' || c == '\'' {
+        let b: std.bytes.Bytes = quoted(src, mut at, keep)?
+        return if keep { .Text(std.text.from_utf8_lossy(b.view_of())) } else { .Other }
+    }
+    if long_bracket(src, at) is .Some(level) {
+        let (from, to) = long_body(src, mut at, level)?
+        return if keep { .Text(std.text.from_utf8_lossy(src[from..to])) } else { .Other }
+    }
+    if c == '-' {
+        at += 1
+        return match move term(src, mut at, depth + 1, keep)? {
+            .Number(n) => .Number(0.0 - n)
+            _ => .Other
+        }
+    }
+    if c == '(' {
+        at += 1
+        let v: Scalar = value(src, mut at, depth + 1, keep)?
+        skip_space(src, mut at)?
+        if peek(src, at) != ')' { fail std.Malformed { at } }
+        at += 1
+        return v
+    }
+    if is_digit(c) || (c == '.' && is_digit(peek(src, at + 1))) { return .Number(number(src, mut at)?) }
+    match name(src, mut at)? {
+        "true" => .Bool(true)
+        "false" => .Bool(false)
+        _ => .Other
+    }
+}
+
+/// Reads one value and the arithmetic WoW writes for infinities (`1/0`, `-math.huge`).
+priv fn value(src: [u8], mut at: u64, depth: u64, keep: bool) -> Scalar fails { std.Malformed } {
+    let v: Scalar = term(src, mut at, depth, keep)?
+    loop {
+        skip_space(src, mut at)?
+        let c: u8 = peek(src, at)
+        if c != '/' && c != '*' && c != '+' && c != '-' { break }
+        at += 1
+        let _ = term(src, mut at, depth, false)?
+        v = .Other
+    }
+    v
+}
+
+/// Reads the value at `at`. A table is checked, skipped and answered as `.Other`.
+pub fn scalar(src: [u8], mut at: u64) -> Scalar fails { std.Malformed } { value(src, mut at, 0, true)? }
+
+pub fn skip_value(src: [u8], mut at: u64) fails { std.Malformed } { let _ = value(src, mut at, 0, false)? }
+
+/// Reads `Name =` of the next assignment, or `.None` at the end of the file.
+pub fn next_global(src: [u8], mut at: u64) -> Option<str> fails { std.Malformed } {
+    if at == 0 && src.len() >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { at = 3 }
+    skip_space(src, mut at)?
+    while peek(src, at) == ';' {
+        at += 1
+        skip_space(src, mut at)?
+    }
+    if at >= src.len() { return .None }
+    let n: str = name(src, mut at)?
+    skip_space(src, mut at)?
+    if peek(src, at) != '=' { fail std.Malformed { at } }
+    at += 1
+    .Some(n)
+}

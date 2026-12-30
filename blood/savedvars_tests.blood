@@ -1,0 +1,115 @@
+namespace companion.savedvars
+
+priv const WA: str = r#"
+    
+    WeakAurasSaved = {
+    	["dynamicIconCache"] = {
+    	},
+    	["displays"] = {
+    		["My \"Aura\""] = {
+    			["triggers"] = {
+    				{
+    					["trigger"] = {
+    						["type"] = "aura2",
+    					},
+    				}, -- [1]
+    				["activeTriggerMode"] = -10,
+    			},
+    			["url"] = "https://wago.io/abc123/7",
+    			["version"] = 7,
+    			["semver"] = "1.0.6",
+    			["uid"] = "u(1)",
+    			["id"] = "My \"Aura\"",
+    			["width"] = 1e+20,
+    			["far"] = -math.huge,
+    		},
+    		["Local"] = {
+    			["id"] = "Local",
+    		},
+    		["Skipped"] = {
+    			["ignoreWagoUpdate"] = true,
+    			["url"] = "https://wago.io/zzz",
+    			["id"] = "Skipped",
+    			["version"] = "3",
+    		},
+    	},
+    	["login_squelch_time"] = 10,
+    }
+    "#
+
+test "treats empty tables as valid data" {
+    assert parse("WeakAurasSaved = {}", .WeakAuras)?.is_empty()
+    assert parse("PlaterDB = {}", .Plater)?.is_empty()
+}
+
+test "rejects a saved variable table with the wrong root" {
+    let wa: str = try { "${parse("OtherAddon = {}", .WeakAuras)?.len()}" } catch { WrongRoot { found } => found, std.Malformed { at } => "malformed" }
+    let plater: str = try { "${parse("OtherAddon = {}", .Plater)?.len()}" } catch { WrongRoot { found } => found, std.Malformed { at } => "malformed" }
+    let empty: str = try { "${parse("", .Plater)?.len()}" } catch { WrongRoot { found } => "wrong$found", std.Malformed { at } => "malformed" }
+    assert wa == "OtherAddon"
+    assert plater == "OtherAddon"
+    assert empty == "wrong"
+}
+
+test "reads the WeakAuras entries that have a Wago url" {
+    let got = parse(WA, .WeakAuras)?
+    assert got.len() == 2
+    assert got[0].slug == "abc123"
+    assert got[0].id == "My \"Aura\""
+    assert got[0].version == Option.Some(7)
+    assert got[0].semver == "1.0.6"
+    assert !got[0].ignored
+    assert got[1].slug == "zzz"
+    assert got[1].ignored
+    assert got[1].version == Option.Some(3)
+}
+
+test "reads Plater profiles, scripts and mods" {
+    let src: str = """
+        PlaterDB = {
+        	["profiles"] = {
+        		["Default"] = {
+        			["script_data"] = {
+        				{ ["Name"] = "Script", ["url"] = "https://wago.io/s1/2", ["version"] = 2, }, -- [1]
+        			},
+        			["hook_data"] = { { ["Name"] = "Hook", ["url"] = "https://wago.io/m1/1" } },
+        			["url"] = "https://wago.io/p1/4",
+        			["version"] = 4,
+        			["Name"] = "Prof",
+        		},
+        	},
+        }
+        PlaterLanguage = nil
+        """
+    let got = parse(src, .Plater)?
+    assert got.len() == 3
+    assert got[0].slug == "s1" && got[0].kind == .Script
+    assert got[1].slug == "m1" && got[1].kind == .Mod
+    assert got[2].slug == "p1" && got[2].kind == .Profile && got[2].id == "Prof"
+}
+
+test "a truncated file is malformed, never a shorter list" {
+    let full: view str = WA.trim_view()
+    for n in 24..full.len() - 1 {
+        let ok: bool = try {
+            let _ = parse(std.bytes.of_str(full).view_of()[..n], .WeakAuras)?
+            true
+        } catch { std.Malformed { .. } => false, WrongRoot { .. } => false }
+        assert !ok
+    }
+}
+
+test "deep nesting is refused instead of overflowing the stack" {
+    let s: str = "WeakAurasSaved = {"
+    for _ in 0..5000 { s.push("{") }
+    let ok: bool = try { let _ = parse(s, .WeakAuras)?
+        true } catch { std.Malformed { .. } => false, WrongRoot { .. } => false }
+    assert !ok
+}
+
+test "a slug ends at the next slash" {
+    assert slug_of("https://wago.io/abc/12") == Option.Some("abc")
+    assert slug_of("https://wago.io/abc") == Option.Some("abc")
+    assert slug_of("https://wago.io/") == Option<str>.None
+    assert slug_of("https://example.com/abc") == Option<str>.None
+}

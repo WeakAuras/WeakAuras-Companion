@@ -1,0 +1,155 @@
+/// Finds the game: its versions, accounts, addons and saved variables files.
+namespace companion.wow
+
+/// One `_retail_`-style folder and the accounts that have played in it.
+@derive(Eq)
+pub struct Version {
+    pub name: str
+    pub accounts: Vec<str> = []
+}
+
+const DEFAULT_INTERFACE: str = "120000"
+
+/// The version folders we know, with the i18n key that names each and the ending of the `.toc` it loads.
+const KNOWN: [(str, str, str); 11] = [
+    ("_retail_", "app.version.retail", ""),
+    ("_ptr_", "app.version.retail_ptr", ""),
+    ("_xptr_", "app.version.retail_ptr2", ""),
+    ("_beta_", "app.version.retail_beta", ""),
+    ("_anniversary_", "app.version.anniversary", "_TBC"),
+    ("_classic_titan_", "app.version.classic_titan", "_Wrath"),
+    ("_classic_", "app.version.classic", "_Mists"),
+    ("_classic_ptr_", "app.version.classic_ptr", "_Mists"),
+    ("_classic_beta_", "app.version.classic_beta", "_Mists"),
+    ("_classic_era_", "app.version.classic_era", "_Vanilla"),
+    ("_classic_era_ptr_", "app.version.classic_era_ptr", "_TBC"),
+]
+
+/// The endings to try when the version's own is missing.
+const TOC_ENDINGS: [str; 6] = ["", "_Mainline", "_Mists", "_Wrath", "_TBC", "_Vanilla"]
+
+/// The i18n key that names a version folder, or `.None` for a folder Blizzard added later.
+pub fn label_key(name: str) -> Option<str> {
+    for row in KNOWN { if row.0 == name { return .Some(row.1.clone()) } }
+    .None
+}
+
+priv fn toc_ending(version: str) -> str {
+    for row in KNOWN { if std.text.eq_ignore_ascii_case(row.0, version) { return row.2.clone() } }
+    ""
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return false
+    st.kind == std.sys.FileKind.Dir
+}
+
+/// The names of the folders in `dir`, following links and junctions. None when it can't be read.
+priv fn folders(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? return out
+    for e in entries {
+        if e.kind == std.sys.FileKind.Dir || (e.kind != std.sys.FileKind.File && is_dir(std.path.join(dir, e.name))) { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// The entry of `dir` called `name`, whatever its case.
+pub fn child(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return .None
+    for e in entries { if std.text.eq_ignore_ascii_case(e.name, name) { return .Some(std.path.join(dir, e.name)) } }
+    .None
+}
+
+/// The playable versions under a WoW folder. Empty means the folder is not a WoW folder.
+pub fn versions(root: str) -> Vec<Version> needs { std.sys.Fs } {
+    let out: Vec<Version> = []
+    if root.is_empty() || !is_dir(std.path.join(root, "Data")) { return out }
+    for name in folders(root) {
+        if name.len() < 2 || !name.starts_with("_") || !name.ends_with("_") { continue }
+        let dir: str = account_dir(root, name)
+        if !is_dir(dir) { continue }
+        let v: Version = Version { name: name.clone() }
+        for account in folders(dir) { if account != "SavedVariables" { v.accounts.push(account.clone()) } }
+        out.push(v)
+    }
+    out
+}
+
+priv fn account_dir(root: str, version: str) -> str { "$root/$version/WTF/Account" }
+
+pub fn addons_dir(root: str, version: str) -> Option<str> needs { std.sys.Fs } {
+    let interface: str = child(std.path.join(root, version), "Interface") ?? return .None
+    child(interface, "AddOns")
+}
+
+pub fn is_installed(root: str, version: str, addon: companion.model.Addon) -> bool needs { std.sys.Fs } {
+    let dir: str = addons_dir(root, version) ?? return false
+    child(dir, addon.title()).is_some()
+}
+
+pub fn installed(root: str, version: str) -> Vec<companion.model.Addon> needs { std.sys.Fs } {
+    let out: Vec<companion.model.Addon> = []
+    for addon in companion.model.Addon.ALL { if is_installed(root, version, addon) { out.push(addon) } }
+    out
+}
+
+/// The path of an addon's saved variables, when the file exists.
+pub fn saved_variables(root: str, version: str, account: str, addon: companion.model.Addon) -> Option<str> needs { std.sys.Fs } {
+    if account.is_empty() { return .None }
+    let path: str = "${account_dir(root, version)}/$account/SavedVariables/${addon.title()}.lua"
+    if std.sys.Fs.exists(path) ?? false { .Some(path) } else { .None }
+}
+
+/// The numbers on the first `## Interface:` line.
+pub fn interface_line(toc: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in toc.lines() {
+        if !line.starts_with("##") { continue }
+        let rest: str = line[2..].trim()
+        if !rest.starts_with("Interface:") { continue }
+        let digits: str = ""
+        for i in 10..rest.len() {
+            let c: u8 = rest.byte(i)
+            if std.text.is_ascii_digit(c) {
+                digits.push(rest[i..i + 1])
+            } else if !digits.is_empty() {
+                out.push(digits.clone())
+                digits = ""
+            }
+        }
+        if !digits.is_empty() { out.push(digits) }
+        return out
+    }
+    out
+}
+
+priv fn toc_path(dir: str, addon: str, version: str) -> Option<str> needs { std.sys.Fs } {
+    let own: str = "$dir/$addon${toc_ending(version)}.toc"
+    if std.sys.Fs.exists(own) ?? false { return .Some(own) }
+    for ending in TOC_ENDINGS {
+        let path: str = "$dir/$addon$ending.toc"
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    let wanted: str = std.text.ascii_lower_str(addon)
+    let entries = std.sys.Fs.list(dir) ?? return .None
+    for e in entries {
+        let name: str = std.text.ascii_lower_str(e.name)
+        if name.starts_with(wanted) && name.ends_with(".toc") { return .Some(std.path.join(dir, e.name)) }
+    }
+    .None
+}
+
+/// The Interface numbers of the installed addon, so WoW doesn't call ours out of date.
+pub fn interface_versions(root: str, version: str) -> Vec<str> needs { std.sys.Fs } {
+    if addons_dir(root, version) is .Some(base) {
+        for addon in companion.model.Addon.ALL {
+            let dir: str = child(base, addon.title()) ?? continue
+            let path: str = toc_path(dir, addon.title(), version) ?? continue
+            let bytes = std.sys.Fs.read(path) ?? continue
+            let found: Vec<str> = interface_line(std.text.from_utf8_lossy(bytes))
+            if !found.is_empty() { return found }
+        }
+    }
+    [DEFAULT_INTERFACE.clone()]
+}

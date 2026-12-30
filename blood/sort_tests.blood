@@ -1,0 +1,36 @@
+namespace companion.sort
+
+priv fn aura(name: str, author: str, version: i64, latest: i64, modified_ms: i64) -> companion.model.Aura {
+    companion.model.Aura { addon: .WeakAuras, slug: name.clone(), name: name.clone(), author: author.clone(), version: .Some(version), wago_version: .Some(latest), modified_ms }
+}
+
+priv fn names(o: Order) -> str {
+    let list: Vec<companion.model.Aura> = [aura("beta", "Zed", 1, 1, 10), aura("Alpha", "amy", 2, 3, 30), aura("gamma", "amy", 3, 4, 20)]
+    let skipped: companion.model.Aura = aura("delta", "Bob", 4, 9, 40)
+    skipped.ignored = true
+    list.push(skipped)
+    let at: Vec<u64> = [0, 1, 2, 3]
+    sort(list, mut at, o)
+    let out: Vec<str> = []
+    for i in at { out.push(list[i].name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "each column sorts like the original" {
+    assert names(Order {}) == "Alpha gamma delta beta"
+    assert names(Order { descending: true }) == "beta delta Alpha gamma"
+    assert names(Order { column: .Name }) == "Alpha beta delta gamma"
+    assert names(Order { column: .Author, descending: true }) == "beta delta Alpha gamma"
+    assert names(Order { column: .Version }) == "beta Alpha gamma delta"
+    assert names(Order { column: .Modified }) == "delta Alpha gamma beta"
+}
+
+test "clicking a header cycles through both directions and then newest first" {
+    let o: Order = Order {}
+    o = o.clicked(.Name)
+    assert o == Order { column: .Name }
+    o = o.clicked(.Name)
+    assert o == Order { column: .Name, descending: true }
+    o = o.clicked(.Name)
+    assert o == Order { column: .Modified }
+}

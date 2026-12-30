@@ -1,0 +1,135 @@
+/// HTTPS through the `curl` that ships with Windows, macOS and most Linux desktops.
+///
+/// Blood's own TLS is not audited yet, so requests use the system's.
+namespace companion.net
+
+pub struct Request {
+    pub url: str
+    /// A JSON body; its presence makes the request a POST.
+    pub json: Option<str> = .None
+    pub headers: Vec<(str, str)> = []
+    pub max_bytes: u64 = 67_108_864
+    pub timeout_s: u64 = 30
+}
+
+pub struct Response {
+    pub status: u64
+    pub body: Vec<u8>
+    /// Where a redirect that wasn't followed points.
+    pub location: str = ""
+}
+
+/// No answer came back: offline, timed out, refused, too large, or curl is missing.
+pub struct Unreachable { pub reason: str }
+
+pub shareable service Http {
+    fn send(r: Request) -> Response fails { Unreachable }
+}
+
+/// Quotes a value for a curl config file. Control characters are dropped, so a value can't
+/// start another option or header.
+pub fn config_value(text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 2)
+    out.push_byte('"')
+    for i in 0..text.len() {
+        let c: u8 = text.byte(i)
+        if c < 32 || c == 127 { continue }
+        if c == '"' || c == '\\' { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+/// Everything curl needs, read from its stdin so that no key shows up in the process list.
+/// Redirects are not followed, since headers such as an API key would go along.
+pub fn config(r: Request) -> str {
+    let out: str = "url = ${config_value(r.url)}\nproto = \"=https\"\nsilent\nshow-error\ncompressed\n"
+    out.push("max-time = ${r.timeout_s}\nmax-filesize = ${r.max_bytes}\nwrite-out = \"\\n%{redirect_url}\\n%{http_code}\"\n")
+    for h in r.headers {
+        // `Name;` is curl's spelling of a header with an empty value.
+        let line: str = if h.1.is_empty() { "${h.0};" } else { "${h.0}: ${h.1}" }
+        out.push("header = ${config_value(line)}\n")
+    }
+    if r.json is .Some(body) {
+        out.push("header = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n")
+        out.push("data-raw = ${config_value(body)}\n")
+    }
+    out
+}
+
+/// Splits curl's output into the body, and the redirect and status written after it.
+pub fn split_status(move out: Vec<u8>) -> Response fails { Unreachable } {
+    let n: u64 = out.len()
+    if n < 4 || out[n - 4] != '\n' { fail Unreachable { reason: "curl gave no status" } }
+    let status: u64 = 0
+    for i in n - 3..n {
+        if out[i] < '0' || out[i] > '9' { fail Unreachable { reason: "curl gave no status" } }
+        status = status * 10 + (out[i] - '0').to_u64()
+    }
+    if status == 0 { fail Unreachable { reason: "no HTTP answer" } }
+    let line: u64 = n - 4
+    while line > 0 && out[line - 1] != '\n' { line -= 1 }
+    if line == 0 { fail Unreachable { reason: "curl gave no status" } }
+    let location: str = std.text.from_utf8(out[line..n - 4].to_vec()) catch { std.Malformed { .. } => "" }
+    out.truncate(line - 1)
+    Response { status, body: out, location }
+}
+
+/// The full path on Windows, so a `curl.exe` next to the app or in the PATH is never picked up.
+pub fn curl_path() -> str needs { std.sys.Env } {
+    if !(std.os.target() is .Windows) { return "curl" }
+    let root: str = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    "$root\\System32\\curl.exe"
+}
+
+pub layer Http.Curl(move program: str): Http needs { std.sys.Process } {
+    fn send(r: Request) -> Response fails { Unreachable } {
+        try {
+            let cmd: std.sys.Command = std.sys.command(program)
+            // `--disable` comes first: it skips the user's .curlrc.
+            std.sys.arg(mut cmd, "--disable")
+            std.sys.arg(mut cmd, "--config")
+            std.sys.arg(mut cmd, "-")
+            std.sys.timeout(mut cmd, (r.timeout_s + 5) * 1_000_000_000)
+            let c: std.sys.PipeChild = std.sys.spawn_stdin(cmd)?
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            let ok: bool = try {
+                c.write_all(config(r))?
+                c.close_stdin()
+                while c.read_some(mut out)? > 0 { if out.len() > r.max_bytes + 16 { fail std.sys.io(.Invalid, r.url) } }
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !ok {
+                std.sys.PipeChild.abort(move c)
+                fail Unreachable { reason: "curl stopped answering" }
+            }
+            let done: std.sys.Output = std.sys.PipeChild.close(move c)?
+            if !(done.status is std.sys.Exit.Code(0)) { fail Unreachable { reason: done.stderr.trim() } }
+            split_status(std.bytes.Bytes.into_vec(move out))?
+        } catch { std.sys.IoError { path, .. } => fail Unreachable { reason: "can't run $path" }, Unreachable { reason } => fail Unreachable { reason: reason.clone() } }
+    }
+}
+
+/// Canned answers for tests: the first rule whose text is in the URL or the body wins.
+pub struct Rule {
+    pub when: str
+    pub status: u64
+    pub body: str = ""
+    /// Sent instead of `body` when it isn't empty.
+    pub bytes: Vec<u8> = []
+    pub location: str = ""
+}
+
+pub layer Http.Canned(move rules: Vec<Rule>): Http {
+    fn send(r: Request) -> Response fails { Unreachable } {
+        for rule in rules {
+            let hit: bool = r.url.contains(rule.when) || (r.json ?? "").contains(rule.when)
+            if hit {
+                if rule.status == 0 { fail Unreachable { reason: "offline" } }
+                return Response { status: rule.status, body: if rule.bytes.is_empty() { std.bytes.of_str(rule.body) } else { rule.bytes.clone() }, location: rule.location.clone() }
+            }
+        }
+        fail Unreachable { reason: "no rule for ${r.url}" }
+    }
+}

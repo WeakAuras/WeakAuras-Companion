@@ -181,6 +181,20 @@ Use `vpr test` if you want the npm script.
 - Every component uses `<script setup lang="ts">`.
 - Block order is script, template, then style.
 
+### Blood Port
+
+- `blood/` holds a rewrite of the app in Blood. It is separate from the Electron
+  app, and `vp check` covers only its `.mjs` files. Read `blood/README.md` first.
+- `blood.yml` checks, tests and builds it on Windows for pushes to `main`, tags
+  and pull requests. Its GIF search key comes from the `KLIPY_API_KEY` secret.
+  Never write the key into a source file.
+- Run `blood test` and `blood check` in `blood/` after a change there.
+- `node blood/tools/gen.mjs` writes `blood/strings.blood`, `blood/assets.blood`
+  and `blood/version.blood` from `i18n/`, `src/assets/` and the version in
+  `package.json`. Run it after a change to any of them.
+- When testing it by hand, set `WA_COMPANION_HOME` to a scratch folder so it
+  leaves the real WoW folder and the registry alone.
+
 ## Common Development Tasks
 
 ### Adding New Features

@@ -1,0 +1,94 @@
+/// Keeps zipped copies of the saved variables files.
+namespace companion.backup
+
+const README: str = r"If you want to restore this backup, close WoW first, then move the WeakAuras.lua file into your saved variables folder (World of Warcraft\_retail_\WTF\Account\ACCOUNTNAME\SavedVariables)."
+
+const MIB: u64 = 1_048_576
+
+/// The size a file had when it was last backed up. A file is only saved again once its size changes.
+@derive(Eq, std.Json)
+pub struct Mark {
+    pub version: str
+    pub account: str
+    pub addon: companion.model.Addon
+    pub size: u64
+}
+
+pub struct Failed { pub reason: str }
+
+/// `WeakAuras-_retail_#ACCOUNT-20240131235959.zip`, dated with the file's own local time.
+pub fn file_name(version: str, account: str, addon: companion.model.Addon, at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let offset: i64 = std.sys.Clock.zone_offset(at) catch { std.sys.IoError { .. } => 0 }
+    let stamp: str = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at.ns + offset * 1_000_000_000 }), "%Y%m%d%H%M%S")
+    "${addon.title()}-$version#$account-$stamp.zip"
+}
+
+/// True for a backup this app made of that account's file.
+priv fn is_backup(name: str, prefix: str) -> bool {
+    if !name.starts_with(prefix) || !name.ends_with(".zip") || name.len() <= prefix.len() + 4 { return false }
+    for i in prefix.len()..name.len() - 4 {
+        let c: u8 = name.byte(i)
+        if !std.text.is_ascii_digit(c) && c != '.' { return false }
+    }
+    true
+}
+
+/// Deletes the two oldest backups of one file once together they take more than `max_mb`.
+/// The newest one always stays.
+priv fn trim(dir: str, prefix: str, max_mb: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(i64, str)> = []
+    let total: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if !is_backup(e.name, prefix) { continue }
+        let path: str = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path)?
+        total += st.len
+        files.push((st.modified.ns, path))
+    }
+    if total <= max_mb * MIB || max_mb < 5 || files.len() < 2 { return }
+    files.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 0..std.num.min(files.len() - 1, 2) { std.sys.Fs.remove(files[i].1)? }
+}
+
+/// Backs up one file if its size changed since `marks` was written.
+priv fn one(path: str, dir: str, max_mb: u64, version: str, account: str, addon: companion.model.Addon, mut marks: Vec<Mark>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Failed } {
+    let st = std.sys.Fs.stat(path)?
+    let at: Option<u64> = .None
+    for i in 0..marks.len() { if marks[i].version == version && marks[i].account == account && marks[i].addon == addon { at = .Some(i) } }
+    if at is .Some(i) && marks[i].size == st.len { return }
+    let bytes: Vec<u8> = std.sys.Fs.read(path)?
+    let archive: zip.Archive = zip.Archive.new()
+    try {
+        archive.put("${addon.title()}.lua", bytes, .Deflated)?
+        archive.put("README.txt", std.bytes.of_str(README), .Deflated)?
+    } catch { _ => fail Failed { reason: "could not compress $path" } }
+    std.sys.Fs.write_atomic(std.path.join(dir, file_name(version, account, addon, st.modified)), archive.to_bytes())?
+    // Marked before the clean-up, so a file that can't be deleted doesn't cause a new copy every hour.
+    if at is .Some(i) { marks[i].size = st.len } else { marks.push(Mark { version: version.clone(), account: account.clone(), addon, size: st.len }) }
+    trim(dir, "${addon.title()}-$version#$account-", max_mb)?
+}
+
+/// Backs up every account of every WoW version. Returns what went wrong.
+///
+/// `make_dir` is set for the default folder. A folder the user picked is not made again when it's
+/// gone, since that usually means its drive is missing.
+pub fn run(root: str, dir: str, make_dir: bool, max_mb: u64, mut marks: Vec<Mark>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let errors: Vec<str> = []
+    if make_dir { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => {} } }
+    if !((try std.sys.Fs.exists(dir)).ok() ?? false) {
+        errors.push("The backup folder $dir is missing")
+        return errors
+    }
+    for v in companion.wow.versions(root) {
+        for addon in companion.wow.installed(root, v.name) {
+            for account in v.accounts {
+                let path: str = companion.wow.saved_variables(root, v.name, account, addon) ?? continue
+                one(path, dir, max_mb, v.name, account, addon, mut marks) catch {
+                    std.sys.IoError { path: at, .. } => errors.push("Could not back up $at")
+                    Failed { reason } => errors.push(reason.clone())
+                }
+            }
+        }
+    }
+    errors
+}

@@ -1,0 +1,183 @@
+namespace companion.wago
+
+priv fn rule(when: str, status: u64, body: str) -> companion.net.Rule { companion.net.Rule { when: when.clone(), status, body: body.clone() } }
+
+priv fn listing(id: str, slug: str, version: i64) -> str {
+    "{\"_id\":\"$id\",\"slug\":\"$slug\",\"name\":\"Name $slug\",\"username\":\"author\",\"version\":$version,\"versionString\":\"1.0.$version\",\"modified\":\"2024-01-01T00:00:00.000Z\",\"changelog\":{\"format\":\"\",\"text\":\"\"},\"regionType\":null}"
+}
+
+priv fn cached(addon: companion.model.Addon, slug: str) -> companion.model.Aura {
+    companion.model.Aura { addon, slug: slug.clone(), ids: ["1"], version: .Some(1), author: "author" }
+}
+
+priv fn game(wa: str, plater: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: str = "/wow/_retail_/WTF/Account/BOB/SavedVariables"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/WeakAuras.lua", wa)?
+    std.sys.write_text("$dir/Plater.lua", plater)?
+}
+
+priv fn job(addons: Vec<companion.model.Addon>, auras: Vec<companion.model.Aura>) -> Job {
+    Job { root: "/wow", version: "_retail_", account: "BOB", addons: addons.clone(), auras: auras.clone() }
+}
+
+priv fn slugs(auras: [companion.model.Aura]) -> str {
+    let out: Vec<str> = []
+    for a in auras { out.push(a.slug.clone()) }
+    std.text.join(out, "+")
+}
+
+priv const WA_ONE: str = "WeakAurasSaved = { displays = { a = { id = \"A\", url = \"https://wago.io/weak-aura/1\", version = 1 } } }"
+priv const PLATER_TWO: str = "PlaterDB = { profiles = { D = { script_data = { { Name = \"P\", url = \"https://wago.io/plater-aura/1\", version = 1 }, { Name = \"Q\", url = \"https://wago.io/plater-stale/1\", version = 1 } } } } }"
+
+test "keeps cached auras when saved variables have an unsupported root" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([]) } {
+        game("OtherAddon = {}", "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "cached-aura")]))
+        assert got.unreadable
+        assert got.retry_soon
+        assert slugs(got.auras) == "cached-aura"
+    }
+}
+
+test "does not prune a failed add-on when a peer request succeeds" {
+    let rules: Vec<companion.net.Rule> = [rule("weak-aura", 503, ""), rule("plater-aura", 200, "[${listing("plater-id", "plater-aura", 1)}]")]
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned(rules) } {
+        game(WA_ONE, PLATER_TWO)?
+        let got = sync(job([.WeakAuras, .Plater], [cached(.WeakAuras, "weak-aura"), cached(.Plater, "plater-aura"), cached(.Plater, "plater-stale")]))
+        assert slugs(got.auras) == "weak-aura+plater-aura"
+        assert got.retry_soon
+        assert !got.unreadable
+    }
+}
+
+test "a 404 means Wago has none of them" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("weak-aura", 404, "")]) } {
+        game(WA_ONE, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))
+        assert got.auras.is_empty()
+        assert !got.retry_soon
+    }
+}
+
+test "keeps cached auras when a successful request returns invalid data" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("weak-aura", 200, "{\"error\":\"upstream unavailable\"}")]) } {
+        game(WA_ONE, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], [cached(.WeakAuras, "weak-aura")]))
+        assert slugs(got.auras) == "weak-aura"
+        assert got.retry_soon
+    }
+}
+
+test "downloads a newer version once" {
+    let rules: Vec<companion.net.Rule> = [rule("encoded?id=wid", 200, "!WA:2!data"), rule("weak-aura", 200, "[${listing("wid", "weak-aura", 5)}]")]
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned(rules) } {
+        game(WA_ONE, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], []))
+        assert got.auras.len() == 1
+        assert got.auras[0].encoded == Option.Some("!WA:2!data")
+        assert got.auras[0].wago_version == Option.Some(5)
+        assert got.auras[0].is_outdated()
+        assert got.auras[0].modified_ms == 1704067200000
+        assert got.auras[0].name == "Name weak-aura"
+    }
+    // Nothing is downloaded again: this server has no import string to give.
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("encoded", 500, ""), rule("weak-aura", 200, "[${listing("wid", "weak-aura", 5)}]")]) } {
+        game(WA_ONE, "PlaterDB = {}")?
+        let have = cached(.WeakAuras, "weak-aura")
+        have.encoded = .Some("kept")
+        have.wago_version = .Some(5)
+        let got = sync(job([.WeakAuras], [have]))
+        assert got.auras[0].encoded == Option.Some("kept")
+        assert !got.retry_soon
+    }
+}
+
+test "a failed download is tried again later" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("encoded", 500, ""), rule("weak-aura", 200, "[${listing("wid", "weak-aura", 5)}]")]) } {
+        game(WA_ONE, "PlaterDB = {}")?
+        let got = sync(job([.WeakAuras], []))
+        assert got.retry_soon
+        assert got.auras[0].encoded.is_none()
+        assert got.auras[0].wago_version == Option.Some(1)
+    }
+}
+
+test "ignored and own auras are not downloaded" {
+    let sv: str = "WeakAurasSaved = { displays = { a = { id = \"A\", url = \"https://wago.io/weak-aura/1\", version = 1, ignoreWagoUpdate = true }, b = { id = \"B\", url = \"https://wago.io/mine/1\", version = 1 } } }"
+    provide { std.sys.MemFs, std.tasks.PoolTasks, companion.net.Http.Canned([rule("encoded", 200, "data"), rule("weak-aura", 200, "[${listing("w1", "weak-aura", 5)},${listing("w2", "mine", 5)}]")]) } {
+        game(sv, "PlaterDB = {}")?
+        let j = job([.WeakAuras], [])
+        j.skipped_author = "author"
+        let got = sync(move j)
+        assert slugs(got.auras) == "weak-aura+mine"
+        assert got.auras[0].encoded.is_none() && got.auras[1].encoded.is_none()
+    }
+}
+
+test "several ids can share a slug" {
+    let auras: Vec<companion.model.Aura> = [cached(.WeakAuras, "gone")]
+    let one = companion.model.Found { addon: .WeakAuras, slug: "s", id: "A" }
+    let two = companion.model.Found { addon: .WeakAuras, slug: "s", id: "B" }
+    merge(mut auras, [one, two])
+    assert auras.len() == 1
+    assert std.text.join(auras[0].ids, "+") == "A+B"
+}
+
+test "the account hash matches the Electron app" {
+    assert account_hash("") == "811c9dc5"
+    assert account_hash("a") == "e40c292c"
+    assert account_hash("foobar") == "bf9cf968"
+}
+
+test "push links" {
+    assert push_slug("weakauras-companion://wago/push/abc") == Option.Some("abc")
+    assert push_slug("weakauras-companion://wago/push/abc/") == Option.Some("abc")
+    assert push_slug("weakauras-companion://wago/push/") == Option<str>.None
+    assert push_slug("C:\\x\\companion.exe") == Option<str>.None
+}
+
+test "a pushed aura comes with its import string, and the slug can't change the query" {
+    provide { companion.net.Http.Canned([rule("encoded?id=wid", 200, "data"), rule("ids=a%26b%3Dc", 200, "[{\"_id\":\"wid\",\"slug\":\"s\",\"type\":\"PLATER\"},{\"_id\":\"x\",\"slug\":\"y\",\"type\":\"OTHER\"}]")]) } {
+        let got = push(Identity { account: "BOB" }, "a&b=c")?
+        assert got.len() == 1
+        assert got[0].addon == .Plater
+        assert got[0].encoded == Option.Some("data")
+        let stash: Vec<companion.model.Aura> = []
+        assert stash_add(mut stash, got[0].clone())
+        assert !stash_add(mut stash, got[0].clone())
+        assert stash.len() == 1
+    }
+}
+
+test "a download follows Wago's redirect to the latest version, and no other" {
+    let wid = Wanted { who: Identity { account: "BOB" }, id: "wid" }
+    let first = companion.net.Rule { when: "encoded?id=wid", status: 302, location: "https://data.wago.io/api/raw/encoded?id=wid&version=1.0 b" }
+    provide { companion.net.Http.Canned([rule("version=1.0%20b", 200, "data"), first.clone()]) } {
+        let got = download(wid)
+        assert got.text == Option.Some("data") && !got.again
+    }
+    first.location = "https://evil.example/api/raw/encoded?id=wid&version=1"
+    provide { companion.net.Http.Canned([rule("evil", 200, "bad"), first.clone()]) } {
+        let got = download(wid)
+        assert got.text.is_none() && got.again
+    }
+    first.location = "https://data.wago.io/api/raw/encoded?id=wid"
+    provide { companion.net.Http.Canned([first]) } {
+        // A loop ends.
+        assert download(wid).text.is_none()
+    }
+}
+
+test "more than 200 auras are asked about in parts" {
+    let slugs: Vec<str> = []
+    for i in 0..450 { slugs.push("s$i.") }
+    provide { companion.net.Http.Canned([rule("s0.", 200, "[${listing("a", "s0.", 1)}]"), rule("s200.", 200, "[${listing("b", "s200.", 1)}]"), rule("s400.", 200, "[${listing("c", "s400.", 1)}]")]) } {
+        let got: Vec<Listing> = ask(Identity { account: "BOB" }, slugs) ?? []
+        assert got.len() == 3 && got[2].id == "c"
+    }
+    // One part failing must not make its auras look deleted.
+    provide { companion.net.Http.Canned([rule("s0.", 200, "[]"), rule("s200.", 500, "")]) } {
+        assert ask(Identity { account: "BOB" }, slugs).is_none()
+    }
+}

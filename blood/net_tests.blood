@@ -1,0 +1,31 @@
+namespace companion.net
+
+test "a value can't add a line to the curl config" {
+    assert config_value("a\"b\\c") == "\"a\\\"b\\\\c\""
+    assert config_value("x\nurl = evil\r\n\0") == "\"xurl = evil\""
+}
+
+test "the key travels in the config and redirects stay off" {
+    let r = Request { url: "https://data.wago.io/x", json: .Some("{\"ids\":[]}") }
+    r.headers.push(("api-key", "secret"))
+    r.headers.push(("empty", ""))
+    let text: str = config(r)
+    assert text.contains("header = \"api-key: secret\"\n")
+    assert text.contains("header = \"empty;\"\n")
+    assert text.contains("data-raw = \"{\\\"ids\\\":[]}\"\n")
+    assert text.contains("proto = \"=https\"\n")
+    assert !text.contains("location")
+}
+
+test "splits the redirect and the status from the body" {
+    let r = split_status(std.bytes.of_str("a\nb\n\n200"))?
+    assert r.status == 200 && r.location == ""
+    assert std.text.from_utf8(r.body)? == "a\nb"
+    let moved = split_status(std.bytes.of_str("\nhttps://x/y\n302"))?
+    assert moved.status == 302 && moved.location == "https://x/y" && moved.body.is_empty()
+    let none: bool = try {
+        let _ = split_status(std.bytes.of_str("\n000"))?
+        true
+    } catch { Unreachable { .. } => false }
+    assert !none
+}

@@ -1,0 +1,4 @@
+/// Generated from ../package.json by tools/gen.mjs.
+namespace companion.version
+
+pub const APP: str = "5.3.1"

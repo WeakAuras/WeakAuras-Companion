@@ -1,0 +1,73 @@
+name: Blood Build
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+    paths: &paths
+      - ".github/workflows/blood.yml"
+      - "blood/**"
+      - "i18n/**"
+      - "package.json"
+      - "src/assets/**"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Keep the version in step with `toolchain` in blood/package.blood.
+      - name: Install Blood
+        shell: pwsh
+        env:
+          BLOOD_VERSION: 0.0.27
+          BLOOD_SHA256: 38552892462cdf22eb3e1cf50a91ad9946105e298c2b87b2864ae0acc6eb0051
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "blood.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "blood"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:BLOOD_SHA256) { throw "The Blood archive has another checksum" }
+          Expand-Archive $zip $dir
+          Join-Path $dir "bin" | Add-Content $env:GITHUB_PATH
+
+      - name: Generated files are current
+        shell: bash
+        run: |
+          node blood/tools/gen.mjs
+          git diff --exit-code -- blood
+
+      - name: Check
+        working-directory: blood
+        run: blood check
+
+      - name: Test
+        working-directory: blood
+        run: blood test
+
+      # Pull requests are built without the key, and so without GIF search.
+      - name: Build
+        run: node blood/tools/build.mjs release/blood/WeakAuras-Companion-Blood.exe
+        env:
+          KLIPY_API_KEY: ${{ github.event_name == 'push' && secrets.KLIPY_API_KEY || '' }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        name: Upload Companion
+        with:
+          name: WeakAuras-Companion-Blood
+          path: release/blood/*.exe

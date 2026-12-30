@@ -1,0 +1,64 @@
+namespace companion.settings
+
+test "settings and cache survive a round trip" {
+    provide { std.sys.MemFs } {
+        assert load("/home").is_none()
+        let s: Settings = Settings { wow_path: "D:\\Games\\WoW", version: "_retail_", lang: "de", backup_max_mb: 500 }
+        s.accounts.insert("_retail_", "BOB")
+        save("/home", s)?
+        assert load("/home") == Option.Some(s.clone())
+        assert s.account() == "BOB"
+        let c: Cache = Cache {}
+        c.put(Shelf { version: "_retail_", account: "BOB", auras: [companion.model.Aura { addon: .Plater, kind: .Mod, slug: "x", encoded: .Some("!data") }], updated_ms: 5 })
+        c.put(Shelf { version: "_retail_", account: "BOB", auras: [companion.model.Aura { addon: .Plater, kind: .Mod, slug: "y", version: .Some(3) }], updated_ms: 6 })
+        save_cache("/home", c)?
+        assert load_cache("/home") == c
+        assert c.shelves.len() == 1
+        assert c.shelves[0].auras[0].slug == "y"
+        assert c.shelf("_retail_", "BOB").is_some() && c.shelf("_retail_", "AMY").is_none()
+    }
+}
+
+test "older files without a newer setting still load" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/settings.json", "{\"lang\":\"fr\",\"from_the_future\":1}")?
+        let s: Settings = load("/home") ?? Settings {}
+        assert s.lang == "fr"
+        assert s.backup_max_mb == 100
+    }
+}
+
+test "a broken file is set aside, not overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/settings.json", "{oops")?
+        assert load("/home").is_none()
+        assert std.sys.Fs.read_text("/home/settings.json.broken")? == "{oops"
+    }
+}
+
+test "settings come over from the Electron version" {
+    let inner: str = r#"{"wowpath":{"value":"C:\\WoW","version":"_classic_","validated":true,"versions":[{"name":"_retail_","account":"BOB","accounts":[]},{"name":"_classic_","account":""}]},"wagoUsername":null,"wagoApiKey":"short","ignoreOwnAuras":false,"autostart":false,"startminimize":true,"notify":true,"lang":"zh-cn","beta":true,"backup":{"active":true,"path":"C:\\old","maxSize":"500","defaultBackupPath":"C:\\old"}}"#
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/weakauras-companion")?
+        std.sys.write_text("/data/weakauras-companion/config.json", "{\"configStore\":${std.json.encode(inner)}}")?
+        let s: Settings = import("/data") ?? Settings {}
+        assert s.wow_path == "C:\\WoW"
+        assert s.version == "_classic_"
+        assert s.accounts.get_cloned("_retail_") == Option.Some("BOB")
+        assert s.wago_api_key == ""
+        assert !s.ignore_own_auras && s.start_minimized && s.notify && s.beta
+        assert s.lang == "zh-cn"
+        assert s.backup_path == ""
+        assert s.backup_max_mb == 500
+        assert import("/nowhere").is_none()
+    }
+}
+
+test "API keys are 64 word characters" {
+    assert valid_api_key("")
+    assert valid_api_key("aB_9".repeat(16))
+    assert !valid_api_key("aB_9".repeat(15))
+    assert !valid_api_key("aB-9".repeat(16))
+}

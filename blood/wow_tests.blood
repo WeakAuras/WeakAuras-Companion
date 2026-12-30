@@ -1,0 +1,58 @@
+namespace companion.wow
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+test "returns the full interface list from a WeakAuras toc" {
+    provide { std.sys.MemFs } {
+        put("/wow/_retail_/Interface/AddOns/WeakAuras/WeakAuras.toc", "## Interface: 110000, 120000\n## Title: WeakAuras\n")?
+        let got: Vec<str> = interface_versions("/wow", "_retail_")
+        assert std.text.join(got, "+") == "110000+120000"
+    }
+}
+
+test "prefers the toc of the version folder" {
+    provide { std.sys.MemFs } {
+        put("/wow/_classic_/Interface/AddOns/WeakAuras/WeakAuras.toc", "## Interface: 120000\n")?
+        put("/wow/_classic_/Interface/AddOns/WeakAuras/WeakAuras_Mists.toc", "## Interface: 50503\r\n")?
+        assert std.text.join(interface_versions("/wow", "_classic_"), "+") == "50503"
+        assert std.text.join(interface_versions("/wow", "_retail_"), "+") == "120000"
+    }
+}
+
+test "falls back to Plater, then to the default" {
+    provide { std.sys.MemFs } {
+        assert std.text.join(interface_versions("/wow", "_retail_"), "+") == "120000"
+        put("/wow/_retail_/interface/addons/Plater/Plater_Custom.toc", "## Interface: 110207\n")?
+        assert std.text.join(interface_versions("/wow", "_retail_"), "+") == "110207"
+    }
+}
+
+test "lists versions that have accounts, and skips SavedVariables" {
+    provide { std.sys.MemFs } {
+        assert versions("/wow").is_empty()
+        put("/wow/_retail_/WTF/Account/BOB#1/SavedVariables/WeakAuras.lua", "x")?
+        put("/wow/_retail_/WTF/Account/SavedVariables/Blizzard.lua", "x")?
+        put("/wow/_ptr_/readme.txt", "x")?
+        assert versions("/wow").is_empty()
+        std.sys.Fs.make_dir_all("/wow/Data")?
+        let got: Vec<Version> = versions("/wow")
+        assert got.len() == 1
+        assert got[0].name == "_retail_"
+        assert std.text.join(got[0].accounts, "+") == "BOB#1"
+        assert saved_variables("/wow", "_retail_", "BOB#1", .WeakAuras).is_some()
+        assert saved_variables("/wow", "_retail_", "BOB#1", .Plater).is_none()
+        assert saved_variables("/wow", "_retail_", "", .WeakAuras).is_none()
+    }
+}
+
+test "finds addons whatever the case of the folders" {
+    provide { std.sys.MemFs } {
+        put("/wow/_retail_/interface/ADDONS/weakauras/WeakAuras.toc", "")?
+        assert is_installed("/wow", "_retail_", .WeakAuras)
+        assert !is_installed("/wow", "_retail_", .Plater)
+        assert installed("/wow", "_retail_").len() == 1
+    }
+}

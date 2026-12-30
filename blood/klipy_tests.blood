@@ -1,0 +1,73 @@
+namespace companion.klipy
+
+/// Shaped like the example in KLIPY's documentation.
+priv fn item(slug: str, r#type: str, host: str) -> str {
+    "{\"id\":1,\"slug\":\"$slug\",\"title\":\"Hello $slug\",\"file\":{\"hd\":{\"gif\":{\"url\":\"https://$host/ii/$slug-hd.gif\",\"width\":498,\"height\":498,\"size\":1},\"jpg\":{\"url\":\"https://$host/ii/$slug-hd.jpg\",\"width\":498,\"height\":498,\"size\":1}},\"sm\":{\"gif\":{\"url\":\"https://$host/ii/$slug-sm.gif\"},\"jpg\":{\"url\":\"https://$host/ii/$slug-sm.jpg\"}}},\"tags\":[],\"type\":\"${r#type}\"}"
+}
+
+priv fn page(items: str) -> str { "{\"result\":true,\"data\":{\"data\":[$items],\"current_page\":1,\"per_page\":24,\"has_next\":true}}" }
+
+test "only GIFs on KLIPY's own servers are taken" {
+    let body: str = page("${item("a", "gif", "static.klipy.com")},${item("b", "ad", "static.klipy.com")},${item("c", "gif", "static.klipy.com.evil.example")},{\"type\":\"ad\",\"content\":\"<html>\"}")
+    let p: Page = parse(std.bytes.of_str(body))?
+    assert p.more
+    assert p.hits.len() == 1
+    assert p.hits[0] == Hit { slug: "a", title: "Hello a", gif: "https://static.klipy.com/ii/a-hd.gif", thumb: "https://static.klipy.com/ii/a-sm.jpg" }
+}
+
+test "addresses follow the documentation" {
+    assert page_url("k/1", "", "de", 1) == "https://api.klipy.com/api/v1/k%2F1/gifs/trending?page=1&per_page=12&locale=de_DE&content_filter=medium&format_filter=gif,jpg"
+    assert page_url("k", "cat & dog", "xx", 3) == "https://api.klipy.com/api/v1/k/gifs/search?q=cat%20%26%20dog&page=3&per_page=12&locale=en_US&content_filter=medium&format_filter=gif,jpg"
+}
+
+test "a search brings its pictures, and drops the ones that fail" {
+    let png: Vec<u8> = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+    let rules: Vec<companion.net.Rule> = [companion.net.Rule { when: "/gifs/search", status: 200, body: page("${item("a", "gif", "static.klipy.com")},${item("b", "gif", "static.klipy.com")}") }, companion.net.Rule { when: "a-sm.jpg", status: 200, bytes: png }, companion.net.Rule { when: "b-sm.jpg", status: 200, body: "broken" }]
+    provide { std.tasks.PoolTasks, companion.net.Http.Canned(rules) } {
+        let got = search("k", "hi", "en", 1)?
+        assert got.0.len() == 1
+        assert got.0[0].hit.slug == "a"
+        assert got.0[0].pixels == [1, 2, 3, 255]
+        assert got.1
+    }
+}
+
+test "failures say why without the key" {
+    provide { std.tasks.PoolTasks, companion.net.Http.Canned([companion.net.Rule { when: "SECRET", status: 429 }]) } {
+        let why: str = ""
+        match try search("SECRET", "hi", "en", 1) {
+            .Ok(_) => {}
+            .Err(companion.net.Unreachable { reason }) => { why = reason.clone() }
+        }
+        assert why.contains("try again later")
+    }
+    provide { std.tasks.PoolTasks, companion.net.Http.Canned([]) } {
+        let why: str = ""
+        match try search("SECRET", "hi", "en", 1) {
+            .Ok(_) => {}
+            .Err(companion.net.Unreachable { reason }) => { why = reason.clone() }
+        }
+        assert why == "KLIPY can't be reached"
+    }
+}
+
+test "GIFs only come from KLIPY's media servers, and a failed share report is no failure" {
+    provide { companion.net.Http.Canned([companion.net.Rule { when: "a-hd.gif", status: 200, body: "GIF89a" }]) } {
+        share("k", "hi", Hit { slug: "a", title: "", gif: "", thumb: "" })
+        assert fetch(Hit { slug: "a", title: "", gif: "https://static.klipy.com/a-hd.gif", thumb: "" })? == std.bytes.of_str("GIF89a")
+        assert (try fetch(Hit { slug: "a", title: "", gif: "https://example.com/a-hd.gif", thumb: "" })).ok().is_none()
+    }
+}
+
+priv fn name(title: str) -> str { file_name(Hit { slug: "", title: title.clone(), gif: "", thumb: "" }) }
+
+test "titles become safe file names" {
+    assert name("Hello  Hi GIF") == "Hello Hi.gif"
+    assert name("..\\..\\evil/../x:y") == "evilxy.gif"
+    assert name("猫") == "klipy.gif"
+}
+
+test "a title without Latin letters gives way to the slug" {
+    assert file_name(Hit { slug: "fotia-m--kn2ePh9wP", title: "Φωτιά GIF", gif: "", thumb: "" }) == "fotia-m.gif"
+    assert file_name(Hit { slug: "../猫/x", title: "", gif: "", thumb: "" }) == "x.gif"
+}

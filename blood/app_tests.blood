@@ -1,0 +1,194 @@
+namespace companion.app
+
+priv fn game() -> Vec<companion.worker.Game> {
+    [companion.worker.Game { name: "_classic_", accounts: [companion.worker.Account { name: "AMY", has_data: true }], addons: [.Plater] },
+     companion.worker.Game { name: "_retail_", accounts: [companion.worker.Account { name: "BOB", has_data: true }, companion.worker.Account { name: "EVE" }], addons: [.WeakAuras, .Plater] }]
+}
+
+priv fn ready() -> State {
+    let s: State = start(State { home: "/home", native: true }, .Some(companion.settings.Settings { wow_path: "/wow", version: "_retail_", notify: true }), .None)
+    s.jobs = []
+    update(mut s, .Worker { done: .Scanned { root: "/wow", games: game() } })
+    s
+}
+
+priv fn aura(slug: str, author: str) -> companion.model.Aura {
+    companion.model.Aura { addon: .WeakAuras, slug: slug.clone(), name: slug.clone(), author: author.clone(), wago_id: "w", version: .Some(1), wago_version: .Some(2), encoded: .Some("!x") }
+}
+
+priv fn syncs(s: State) -> u64 {
+    let n: u64 = 0
+    for j in s.jobs { if j is .Sync { .. } { n += 1 } }
+    n
+}
+
+/// The names of the auras in the last write to the addon folder.
+priv fn written(s: State) -> str {
+    let out: str = "nothing"
+    for j in s.jobs {
+        if j is .Write { auras, stash, .. } {
+            let names: Vec<str> = []
+            for a in auras { names.push(a.slug.clone()) }
+            for a in stash { names.push("stash:${a.slug}") }
+            out = std.text.join(names, "+")
+        }
+    }
+    out
+}
+
+test "a first start uses the game's own folder" {
+    let s: State = start(State { home: "/home" }, .None, .Some("D:\\World of Warcraft"))
+    assert s.settings.wow_path == "D:/World of Warcraft"
+    assert s.jobs[0] is .SaveSettings { .. }
+    assert s.jobs[1] is .Scan { .. }
+}
+
+test "starting minimised needs a tray icon" {
+    let saved: companion.settings.Settings = companion.settings.Settings { start_minimized: true }
+    assert !start(State { native: true }, .Some(saved.clone()), .None).visible
+    assert start(State { native: false }, .Some(saved.clone()), .None).visible
+}
+
+test "the selection moves to things that exist, then a sync starts" {
+    let s: State = ready()
+    assert s.settings.account() == "BOB"
+    assert syncs(s) == 1
+    assert s.syncing
+    update(mut s, .PickVersion { at: 0 })
+    assert s.settings.version == "_classic_"
+    assert s.settings.account() == "AMY"
+    assert s.addon == .Plater
+}
+
+test "an answer for an old folder is dropped" {
+    let s: State = ready()
+    update(mut s, .Worker { done: .Scanned { root: "/other", games: [] } })
+    assert s.valid()
+}
+
+test "a sync fills the list, saves, writes the addon and tells the user once" {
+    let s: State = ready()
+    s.now_ms = 77
+    s.settings.wago_username = "me"
+    let outcome = companion.wago.Outcome { auras: [aura("one", "them"), aura("mine", "me")], fresh: ["one"] }
+    update(mut s, .Worker { done: .Synced { version: "_retail_", account: "BOB", outcome } })
+    assert !s.syncing
+    assert s.rows.len() == 1
+    assert s.rows[0].name == "one" && s.rows[0].tip == ""
+    assert s.cache.shelves[0].updated_ms == 77
+    assert written(s) == "one"
+    assert s.next_sync_ns == 60 * MINUTE
+    assert s.asks.len() == 1
+    let again = companion.wago.Outcome { auras: [aura("one", "them")], fresh: ["one"], retry_soon: true }
+    update(mut s, .Worker { done: .Synced { version: "_retail_", account: "BOB", outcome: again } })
+    assert s.asks.len() == 1
+    assert s.next_sync_ns == 30 * MINUTE
+}
+
+test "a sync that could not read the files changes nothing" {
+    let s: State = ready()
+    s.cache.put(companion.settings.Shelf { version: "_retail_", account: "BOB", auras: [aura("kept", "them")], updated_ms: 5 })
+    s.jobs = []
+    let outcome = companion.wago.Outcome { auras: [], unreadable: true, retry_soon: true }
+    update(mut s, .Worker { done: .Synced { version: "_retail_", account: "BOB", outcome } })
+    assert s.cache.shelves[0].auras.len() == 1
+    assert written(s) == "nothing"
+}
+
+test "changing the account during a sync syncs the new one afterwards" {
+    let s: State = ready()
+    s.games[1].accounts[1].has_data = true
+    update(mut s, .PickAccount { at: 1 })
+    let games = game()
+    games[1].accounts[1].has_data = true
+    update(mut s, .Worker { done: .Scanned { root: "/wow", games } })
+    assert syncs(s) == 1
+    update(mut s, .Worker { done: .Synced { version: "_retail_", account: "BOB", outcome: companion.wago.Outcome { auras: [aura("bobs", "them")] } } })
+    assert syncs(s) == 2
+    // Bob's result is kept, but isn't written while Eve is selected.
+    assert s.cache.shelves[0].auras.len() == 1
+    assert written(s) == "nothing"
+}
+
+test "links from the website become one import each" {
+    let s: State = ready()
+    s.jobs = []
+    update(mut s, .Desktop { event: .Link { url: "weakauras-companion://wago/push/abc" } })
+    assert s.jobs[0] is .Push { .. }
+    update(mut s, .Worker { done: .Pushed { auras: [aura("abc", "them")] } })
+    assert written(s) == "stash:abc"
+    s.jobs = []
+    update(mut s, .Desktop { event: .Link { url: "weakauras-companion://wago/push/abc" } })
+    update(mut s, .Desktop { event: .Link { url: "https://example.com" } })
+    assert s.jobs.is_empty()
+    update(mut s, .ClearStash)
+    assert written(s) == ""
+}
+
+test "a bad API key is never saved" {
+    let s: State = ready()
+    update(mut s, .KeyDraft { text: "short" })
+    update(mut s, .SaveKey)
+    assert s.settings.wago_api_key == ""
+    assert s.key_draft == "short"
+}
+
+test "the tray icon toggles the window and minimising hides it" {
+    let s: State = ready()
+    update(mut s, .Desktop { event: .Toggle })
+    assert !s.visible
+    update(mut s, .Desktop { event: .Toggle })
+    assert s.visible
+    update(mut s, .Desktop { event: .Hide })
+    assert !s.visible
+    update(mut s, .CloseWindow)
+    assert s.quit
+}
+
+test "an update is announced once and checked again in two hours" {
+    let s: State = ready()
+    s.asks = []
+    for _ in 0..2 { update(mut s, .Worker { done: .Update { state: .Available { version: "9.0.0" } } }) }
+    assert s.asks.len() == 1
+    assert s.next_update_ns == 120 * MINUTE
+}
+
+test "a finished animation replaces the earlier try" {
+    let s: State = ready()
+    let made: companion.model.Aura = companion.model.Aura { addon: .WeakAuras, slug: "StopMotion cat", encoded: .Some("1") }
+    update(mut s, .Worker { done: .GifMade { path: "/a", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made.clone() } })
+    made.encoded = .Some("2")
+    update(mut s, .Worker { done: .GifMade { path: "/b", w: 1, h: 1, preview: [0, 0, 0, 0], aura: made } })
+    assert s.stash.len() == 1
+    assert s.stash[0].encoded == Option.Some("2")
+}
+
+test "a GIF is found, picked and read" {
+    let s = State {}
+    update(mut s, .PickerOpen)
+    assert !s.picker.open && s.jobs.is_empty()
+
+    s.klipy_key = "k"
+    update(mut s, .PickerOpen)
+    update(mut s, .PickerDraft { text: " cat " })
+    update(mut s, .PickerSearch)
+    assert s.jobs.len() == 2
+    assert s.jobs[1] is .SearchGif { q, turn, .. } && q == "cat" && turn == 2
+
+    let card = companion.klipy.Card { hit: companion.klipy.Hit { slug: "a", title: "A", gif: "g", thumb: "t" }, w: 1, h: 1, pixels: [0, 0, 0, 0] }
+    // The answer to the first search comes too late to count.
+    update(mut s, .Worker { done: .Found { turn: 1, cards: [], more: true } })
+    assert s.picker.busy && s.asks.is_empty()
+    update(mut s, .Worker { done: .Found { turn: 2, cards: [card], more: false } })
+    assert !s.picker.busy && s.picker.hits.len() == 1 && s.asks.len() == 1
+
+    update(mut s, .PickerTake { at: 5 })
+    assert s.picker.open
+    update(mut s, .PickerTake { at: 0 })
+    assert !s.picker.open && s.movie.busy
+    assert s.jobs[2] is .FetchGif { hit, .. } && hit.slug == "a"
+    assert s.jobs[3] is .ShareGif { hit, .. } && hit.slug == "a"
+
+    update(mut s, .Worker { done: .GifRead { gif: companion.stopmotion.Gif { name: "A.gif", w: 10, h: 10, frames: 2 }, data: [1], coalesce: true } })
+    assert s.movie.choices.coalesce && !s.movie.busy
+}

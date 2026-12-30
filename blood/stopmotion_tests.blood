@@ -1,0 +1,68 @@
+namespace companion.stopmotion
+
+/// Written by the Electron version's own serializer.
+const GOLDEN: str = r"^1^T^Sd^T^SxOffset^N0^SyOffset^N0^SforegroundColor^T^S0^N1^S1^N1^S2^N1^S3^N1^t^SdesaturateBackground^b^SanimationType^Sloop^SsameTexture^B^SstartPercent^N0^Sactions^T^Sstart^T^t^Sinit^T^t^Sfinish^T^t^t^ScustomForegroundRows^N16^SframeRate^N15^SinternalVersion^N51^Sanimation^T^Sstart^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^Smain^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^Sfinish^T^Stype^Snone^SeaseStrength^N3^Sduration_type^Sseconds^SeaseType^Snone^t^t^ScustomForegroundFileHeight^N0^ScustomBackgroundRows^N16^ScustomForegroundFileWidth^N0^Srotation^N0^SsubRegions^T^S0^T^Stype^Ssubbackground^t^t^Sheight^N128^Srotate^B^Sload^T^Ssize^T^Smulti^T^t^t^Sspec^T^Smulti^T^t^t^Sclass^T^Smulti^T^t^t^Stalent^T^Smulti^T^t^t^t^SendPercent^N1^SbackgroundTexture^SInterface\AddOns\WeakAurasCompanion\animations\my~`~|cat~`?.x1y2f2w4h4W8H4.tga^ScustomBackgroundColumns^N16^SforegroundTexture^SInterface\AddOns\WeakAurasCompanion\animations\my~`~|cat~`?.x1y2f2w4h4W8H4.tga^SbackgroundPercent^N1^SselfPoint^SCENTER^Smirror^b^SbackgroundColor^T^S0^N0.5^S1^N0.5^S2^N0.5^S3^N0.5^t^SregionType^Sstopmotion^Sdiscrete_rotation^N0^SblendMode^SBLEND^SanchorPoint^SCENTER^SanchorFrameType^SSCREEN^ScustomForegroundColumns^N16^Sconfig^T^t^ScustomForegroundFrames^N0^ScustomForegroundFrameWidth^N0^ShideBackground^B^ScustomBackgroundFrames^N0^Sid^SStopMotion~`my~`~|cat~`?.gif^Suid^Sabc(d)EFG01^ScustomForegroundFrameHeight^N0^SframeStrata^N1^Swidth^N128^SauthorOptions^T^t^Sinverse^b^SdesaturateForeground^b^Sconditions^T^t^Sinformation^T^t^Striggers^T^S1^T^Strigger^T^Stype^Sunit^Suse_absorbHealMode^B^SsubeventSuffix^S_CAST_START^Suse_absorbMode^B^Sevent^SConditions^SsubeventPrefix^SSPELL^SspellIds^T^t^Suse_alwaystrue^B^Suse_unit^B^Snames^T^t^Sunit^Splayer^SdebuffType^SHELPFUL^t^Suntrigger^T^t^t^SactiveTriggerMode^N-10^t^t^Sm^Sd^Ss^SWA-Companion^Sv^N1421^t^^"
+
+priv fn row(w: u64, h: u64, frames: u64, scaling: f64, skip: bool, skip_every: u64) -> str {
+    let g: Grid = grid(Gif { name: "", w, h, frames }, Choices { scaling, skip, skip_every })
+    "${g.cols},${g.rows},${g.frames},${g.w},${g.h},${g.kib}"
+}
+
+test "grids match the Electron version" {
+    assert row(128, 128, 16, 1.0, false, 2) == "4,4,16,512,512,1024"
+    assert row(498, 280, 45, 1.0, false, 2) == "4,12,45,2048,4096,32768"
+    assert row(498, 280, 45, 0.61, false, 2) == "5,9,45,2048,2048,16384"
+    assert row(220, 165, 33, 0.5, true, 3) == "4,6,22,512,512,1024"
+    assert row(64, 48, 1, 1.0, false, 2) == "1,1,1,64,64,16"
+    assert row(100, 300, 7, 0.33, true, 2) == "3,1,3,128,128,64"
+    assert row(640, 640, 100, 0.1, false, 2) == "7,15,100,512,1024,2048"
+    assert row(31, 17, 60, 1.0, true, 10) == "4,14,54,128,256,128"
+}
+
+test "large GIFs are scaled down until they fit" {
+    let g: Gif = Gif { name: "a.gif", w: 498, h: 280, frames: 45 }
+    let s: f64 = fitting_scale(g, Choices {})
+    assert s < 1.0
+    assert grid(g, Choices { scaling: s }).kib <= MAX_KIB
+    assert grid(g, Choices { scaling: s + 0.01 }).kib > MAX_KIB
+}
+
+test "the import string holds what the Electron version writes" {
+    assert serialized("my ~cat é.gif", "my ~cat é.x1y2f2w4h4W8H4.tga", "abc(d)EFG01") == GOLDEN
+    assert encode([]) == ""
+    assert encode(std.bytes.of_str("a")) == "Hb"
+    assert encode(std.bytes.of_str("ab")) == "Hjg"
+    assert encode(std.bytes.of_str("abc")) == "Hj2y"
+    assert encode([0, 255, 128, 7, 200]) == "a8pGhGm"
+}
+
+/// Two 2x1 frames: red and green, then a frame that only paints its left pixel blue.
+priv fn tiny() -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("GIF89a")
+    out.append_copy([2, 0, 1, 0, 0x91, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0])
+    out.append_copy([0x21, 0xF9, 4, 4, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0x44, 0x0A, 0])
+    out.append_copy([0x21, 0xF9, 4, 5, 10, 0, 3, 0, 0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0xD4, 0x0A, 0, 0x3B])
+    out
+}
+
+test "a GIF becomes a texture, bottom row first, in the addon folder" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/wow/_retail_/Interface/AddOns")?
+        let g: Gif = inspect("cat.gif", tiny())?
+        assert g == Gif { name: "cat.gif", w: 2, h: 1, frames: 2 }
+        let m = make("/wow", "_retail_", tiny(), g, Choices {})?
+        assert m.path == "/wow/_retail_/Interface/AddOns/WeakAurasCompanion/animations/cat.x2y1f2w2h1W2H2.tga"
+        let t: Vec<u8> = std.sys.Fs.read(m.path)?
+        assert t[0..18].to_vec() == [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0]
+        // Blue and the green left over from the first frame, then red and green; all as BGRA.
+        assert t[18..].to_vec() == [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255]
+        assert m.aura.slug == "StopMotion cat.gif"
+        assert (m.aura.encoded ?? "").starts_with("!WA:1!")
+        assert companion.addon.animation_title("cat.x2y1f2w2h1W2H2.tga") == Option.Some("cat")
+    }
+}
+
+test "files that are not GIFs are refused" {
+    assert (try inspect("a.gif", std.bytes.of_str("not a gif"))).ok().is_none()
+    assert (try inspect("a.gif", [])).ok().is_none()
+}
