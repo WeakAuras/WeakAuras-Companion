@@ -307,9 +307,6 @@ overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vitest@*: 5.1.2
 
-patchedDependencies:
-  vite-plugin-electron-renderer@1.0.0: 3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3
-
 importers:
 
   .:
@@ -425,10 +422,10 @@ importers:
         version: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)'
       vite-plugin-electron:
         specifier: 'catalog:'
-        version: 1.1.2(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1))(vite-plugin-electron-renderer@1.0.0(patch_hash=3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3))
+        version: 1.1.2(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1))(vite-plugin-electron-renderer@1.0.0)
       vite-plugin-electron-renderer:
         specifier: 'catalog:'
-        version: 1.0.0(patch_hash=3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3)
+        version: 1.0.0
       vite-plugin-resolve:
         specifier: 'catalog:'
         version: 2.5.2
@@ -8093,14 +8090,14 @@ snapshots:
     dependencies:
       vite: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)'
 
-  vite-plugin-electron-renderer@1.0.0(patch_hash=3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3): {}
+  vite-plugin-electron-renderer@1.0.0: {}
 
-  vite-plugin-electron@1.1.2(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1))(vite-plugin-electron-renderer@1.0.0(patch_hash=3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3)):
+  vite-plugin-electron@1.1.2(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1))(vite-plugin-electron-renderer@1.0.0):
     dependencies:
       local-pkg: 1.2.1
       vite: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)'
     optionalDependencies:
-      vite-plugin-electron-renderer: 1.0.0(patch_hash=3bd23e01578503365527f38087fc2b08c0893b2970a42ed856638f168c5d3dc3)
+      vite-plugin-electron-renderer: 1.0.0
 
   vite-plugin-inspect@11.4.1(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(@volar/typescript@2.4.35(typescript@6.0.3))(@vue/language-core@3.4.4)(jiti@2.7.0)(typescript@6.0.3)(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)):
     dependencies:

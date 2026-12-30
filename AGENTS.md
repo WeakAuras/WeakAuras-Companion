@@ -120,6 +120,9 @@ Use `vpr test` if you want the npm script.
 - `vite-plugin-electron-renderer` exposes `archiver`, `regedit`, `sharp`,
   `tga` and `got` to the renderer
 - Vue, Vue DevTools, UnoCSS, Vue i18n (`i18n/**`) and web font download plugins
+- `hoistStatic` is off for Vue templates. `vite-plugin-electron-renderer` does not
+  rewrite imports that come after hoisted constants, and the production app
+  cannot start with them.
 - `define` exposes `__APP_VERSION__` and `__APP_LICENSE__` to the renderer
 - `test` block: `happy-dom`, globals on, includes only
   `src/**/*.{test,spec}.{js,ts,jsx,tsx}`. `tools/scripts/Utils.spec.ts` is not
@@ -254,10 +257,6 @@ pnpm run build
   `vp build` fails if the alias does not match the exact core version that
   `vite-plus` needs. Run `pnpm view vite-plus@<version> dependencies` to get the
   matching versions, then run `pnpm install`.
-- `patches/` holds pnpm patches, listed under `patchedDependencies`. The
-  `vite-plugin-electron-renderer` patch rewrites Electron and Node imports that
-  come after hoisted constants in compiled Vue files. Without it, the production
-  build cannot start. Remove it when a release includes the fix.
 - `allowBuilds` lists the packages that may run install scripts: `electron`,
   `electron-winstaller`, `esbuild`, `sharp`, `vue-demi`. Add new packages there
   if they need a build step.

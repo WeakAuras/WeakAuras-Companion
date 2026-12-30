@@ -66,6 +66,3 @@ peerDependencyRules:
   allowedVersions:
     vite: '*'
     vitest: '*'
-
-patchedDependencies:
-  vite-plugin-electron-renderer@1.0.0: patches/vite-plugin-electron-renderer@1.0.0.patch
