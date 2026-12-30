@@ -12,7 +12,13 @@ export function formatBytes(a: number, b: number) {
   return `${Number.parseFloat((a / c ** f).toFixed(d))} ${e[f]}`;
 }
 
-regedit.setExternalVBSLocation("resources/node_modules/regedit/vbs");
+// Packaged builds ship the scripts outside the asar archive, where cscript can
+// read them. In development the folder does not exist and regedit uses its own.
+if (process.resourcesPath) {
+  regedit.setExternalVBSLocation(
+    path.join(process.resourcesPath, "node_modules/regedit/vbs"),
+  );
+}
 
 export async function wowDefaultPath() {
   if (process.platform === "win32") {
