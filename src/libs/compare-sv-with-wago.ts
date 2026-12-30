@@ -50,6 +50,9 @@ function getWagoApiData(body: unknown): WagoApiData[] | null {
   return body;
 }
 
+// Wago ignores every id after the first 200 of a request.
+const MAX_IDS_PER_REQUEST = 200;
+
 type FetchingUpdateCallback = (fetching: boolean) => void;
 type WriteAddonDataCallback = () => void;
 
@@ -235,13 +238,47 @@ export async function compareSVwithWago(
   }
 
   // Get each encoded string
-  const metadataRequests: { config: AddonConfig; promise: Promise<void> }[] =
-    [];
+  const metadataRequests: Promise<void>[] = [];
   const promisesWagoDataCallsComplete: Promise<{
     id: string;
     encoded: string;
   }>[] = [];
   const receivedByAddon = new Map<string, Set<string>>();
+
+  const logRequestError = (error: Partial<WagoRequestError>) => {
+    console.error(
+      error.url,
+      error.message,
+      `HTTP status code: ${error.statusCode ?? "Unknown"}`,
+    );
+  };
+
+  const checkAuras = async (config: AddonConfig, ids: string[]) => {
+    try {
+      const body = await wagoRequest<unknown>(sharedConfig, versionSelected, {
+        url: config.wagoAPI,
+        responseType: "json",
+        json: { ids },
+        retry: { limit: 0 },
+      });
+      const wagoApiData = getWagoApiData(body);
+
+      if (!wagoApiData) {
+        throw new Error(
+          `Invalid Wago metadata response for ${config.addonName}`,
+        );
+      }
+
+      return wagoApiData;
+    } catch (error) {
+      if ((error as Partial<WagoRequestError>).statusCode !== 404) {
+        throw error;
+      }
+
+      logRequestError(error);
+      return [];
+    }
+  };
 
   addonConfigs.forEach((config) => {
     // Make a list of unique auras to fetch
@@ -263,20 +300,17 @@ export async function compareSVwithWago(
     }
 
     // Get data from Wago api
-    const promise = wagoRequest<unknown>(sharedConfig, versionSelected, {
-      url: config.wagoAPI,
-      responseType: "json",
-      json: { ids: fetchAuras },
-      retry: { limit: 0 },
-    }).then((body) => {
-      const wagoApiData = getWagoApiData(body);
+    const batches: Promise<WagoApiData[]>[] = [];
 
-      if (!wagoApiData) {
-        throw new Error(
-          `Invalid Wago metadata response for ${config.addonName}`,
-        );
-      }
+    for (let i = 0; i < fetchAuras.length; i += MAX_IDS_PER_REQUEST) {
+      batches.push(
+        checkAuras(config, fetchAuras.slice(i, i + MAX_IDS_PER_REQUEST)),
+      );
+    }
 
+    // Auras missing from the result are pruned, so every batch has to succeed.
+    const promise = Promise.all(batches).then((responses) => {
+      const wagoApiData = responses.flat();
       const received = new Set<string>();
 
       // metadata received from Wago API
@@ -326,7 +360,7 @@ export async function compareSVwithWago(
       receivedByAddon.set(config.addonName, received);
     });
 
-    metadataRequests.push({ config, promise });
+    metadataRequests.push(promise);
   });
 
   if (metadataRequests.length === 0) {
@@ -349,36 +383,17 @@ export async function compareSVwithWago(
     return;
   }
 
-  const logRequestError = (error: Partial<WagoRequestError>) => {
-    console.error(
-      error.url,
-      error.message,
-      `HTTP status code: ${error.statusCode ?? "Unknown"}`,
-    );
-  };
-
   const handlePromises = async () => {
     console.log("promisesWagoCallsComplete");
     let nextRefresh = MINUTES_60;
 
     try {
-      const results = await Promise.allSettled(
-        metadataRequests.map(({ promise }) => promise),
-      );
+      const results = await Promise.allSettled(metadataRequests);
 
-      results.forEach((result, index) => {
-        const { config } = metadataRequests[index];
-
+      results.forEach((result) => {
         if (result.status === "rejected") {
-          const error: Partial<WagoRequestError> = result.reason;
-
-          if (error.statusCode === 404) {
-            receivedByAddon.set(config.addonName, new Set());
-          } else {
-            nextRefresh = MINUTES_30;
-          }
-
-          logRequestError(error);
+          nextRefresh = MINUTES_30;
+          logRequestError(result.reason);
         }
       });
     } catch (error) {
