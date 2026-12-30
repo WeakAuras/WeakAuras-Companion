@@ -117,17 +117,6 @@ const addonsInstalled = computed(() =>
   allAddonConfigs.value.filter((addonConfig) => addonConfig.isInstalled),
 );
 
-watch(
-  addonsInstalled,
-  (installedAddons) => {
-    addonSelected.value = selectInstalledAddon(
-      installedAddons,
-      addonSelected.value,
-    );
-  },
-  { immediate: true },
-);
-
 const addonSelectedConfig = computed((): AddonConfig | null => {
   if (!addonSelected.value) return null;
   return (
@@ -159,6 +148,18 @@ const accountSelected = computed((): Account | null => {
   }
   return null;
 });
+
+// Runs immediately, so it must stay below versionSelected and accountSelected
+watch(
+  addonsInstalled,
+  (installedAddons) => {
+    addonSelected.value = selectInstalledAddon(
+      installedAddons,
+      addonSelected.value,
+    );
+  },
+  { immediate: true },
+);
 
 const auras = computed((): AuraType[] => {
   return (
