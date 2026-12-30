@@ -1,15 +1,17 @@
-import type { OptionsInit, Response } from "got";
-import got from "got";
-
 import type { StashStore } from "@/stores/auras";
 import type { ConfigState, Version } from "@/stores/config";
 
-import hash from "./hash";
+import { wagoRequest } from "./wago-request";
 
-interface WagoApiResponse {
-  data: string;
-  status: number;
-  [Symbol.iterator](): Iterator<any>;
+interface WagoApiData {
+  _id: string;
+  changelog?: any;
+  name?: string;
+  slug: string;
+  type?: string;
+  username?: string;
+  version?: number;
+  versionString?: string;
 }
 
 export async function wagoPushHandler(
@@ -20,36 +22,12 @@ export async function wagoPushHandler(
 ) {
   const existingAuraIndex = stash.auras.findIndex((aura) => aura.slug === slug);
 
-  const getAccountHash = (): string => {
-    if (versionSelected) {
-      const { account } = versionSelected;
-      return hash.hashFnv32a(account, true).toString();
-    }
-    return "";
-  };
-
-  const gotOptions: OptionsInit = {
-    http2: true,
-    headers: {
-      "Identifier": getAccountHash(),
-      "api-key": config.wagoApiKey || "",
-      "User-Agent": `WeakAuras Companion ${__APP_VERSION__}`,
-    },
-    timeout: {
-      request: 30000,
-    },
-  };
-
   if (existingAuraIndex === -1) {
     try {
-      const response: Response<WagoApiResponse> = await got(
-        `https://data.wago.io/api/check/?ids=${slug}`,
-        {
-          ...gotOptions,
-          responseType: "json",
-        },
-      );
-      const data: WagoApiResponse = response.body;
+      const data = await wagoRequest<WagoApiData[]>(config, versionSelected, {
+        url: `https://data.wago.io/api/check/?ids=${slug}`,
+        responseType: "json",
+      });
 
       for (const wagoData of data) {
         const aura = {
@@ -70,16 +48,10 @@ export async function wagoPushHandler(
           source: "Wago",
         };
 
-        const response2 = await got(
-          `https://data.wago.io/api/raw/encoded?id=${wagoData._id}`,
-          {
-            ...gotOptions,
-            responseType: "text",
-          },
-        );
-
-        const data2 = response2.body;
-        aura.encoded = data2;
+        aura.encoded = await wagoRequest<string>(config, versionSelected, {
+          url: `https://data.wago.io/api/raw/encoded?id=${wagoData._id}`,
+          responseType: "text",
+        });
         stash.add(aura);
       }
     } catch (error) {

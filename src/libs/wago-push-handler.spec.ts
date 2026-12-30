@@ -2,23 +2,24 @@ import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import hash from "./hash";
 
-const gotMock = vi.hoisted(() => vi.fn());
+const invokeMock = vi.hoisted(() => vi.fn());
 
-vi.mock("got", () => ({
-  default: gotMock,
+vi.mock("electron", () => ({
+  ipcRenderer: { invoke: invokeMock },
 }));
 
 describe("wagoPushHandler", () => {
   beforeEach(() => {
     vi.resetModules();
-    gotMock.mockReset();
+    invokeMock.mockReset();
   });
 
-  test("passes got options when fetching metadata and encoded data", async () => {
+  test("sends the account headers when fetching metadata and encoded data", async () => {
     const { wagoPushHandler } = await import("./wago-push-handler");
 
-    gotMock
+    invokeMock
       .mockResolvedValueOnce({
+        ok: true,
         body: [
           {
             _id: "wago-id",
@@ -33,6 +34,7 @@ describe("wagoPushHandler", () => {
         ],
       })
       .mockResolvedValueOnce({
+        ok: true,
         body: "encoded-data",
       });
 
@@ -50,38 +52,22 @@ describe("wagoPushHandler", () => {
 
     const expectedIdentifier = hash.hashFnv32a("AccountName", true).toString();
 
-    expect(gotMock).toHaveBeenNthCalledWith(
-      1,
-      "https://data.wago.io/api/check/?ids=test-slug",
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          "Identifier": expectedIdentifier,
-          "User-Agent": expect.stringContaining("WeakAuras Companion"),
-          "api-key": "api-key",
-        }),
-        http2: true,
-        responseType: "json",
-        timeout: {
-          request: 30000,
-        },
-      }),
-    );
+    const headers = {
+      "Identifier": expectedIdentifier,
+      "User-Agent": expect.stringContaining("WeakAuras Companion"),
+      "api-key": "api-key",
+    };
 
-    expect(gotMock).toHaveBeenNthCalledWith(
-      2,
-      "https://data.wago.io/api/raw/encoded?id=wago-id",
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          "Identifier": expectedIdentifier,
-          "api-key": "api-key",
-        }),
-        http2: true,
-        responseType: "text",
-        timeout: {
-          request: 30000,
-        },
-      }),
-    );
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "wagoRequest", {
+      url: "https://data.wago.io/api/check/?ids=test-slug",
+      responseType: "json",
+      headers,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "wagoRequest", {
+      url: "https://data.wago.io/api/raw/encoded?id=wago-id",
+      responseType: "text",
+      headers,
+    });
 
     expect(stash.add).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -111,6 +97,6 @@ describe("wagoPushHandler", () => {
       { account: "AccountName" } as any,
     );
 
-    expect(gotMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 });

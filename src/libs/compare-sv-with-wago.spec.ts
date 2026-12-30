@@ -7,9 +7,8 @@ import {
   vi,
 } from "vite-plus/test";
 
-const { gotMock, gotPostMock, readFileSync } = vi.hoisted(() => ({
-  gotMock: vi.fn(),
-  gotPostMock: vi.fn(),
+const { wagoRequestMock, readFileSync } = vi.hoisted(() => ({
+  wagoRequestMock: vi.fn(),
   readFileSync: vi.fn(),
 }));
 
@@ -19,11 +18,11 @@ vi.mock("node:fs", () => ({
 }));
 
 vi.mock("electron", () => ({
-  ipcRenderer: { invoke: vi.fn() },
-}));
-
-vi.mock("got", () => ({
-  default: Object.assign(gotMock, { post: gotPostMock }),
+  ipcRenderer: {
+    invoke: vi.fn((channel: string, request: unknown) =>
+      channel === "wagoRequest" ? wagoRequestMock(request) : undefined,
+    ),
+  },
 }));
 
 vi.mock("./is-addon-installed", () => ({
@@ -81,8 +80,7 @@ describe("compareSVwithWago", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     readFileSync.mockReset();
-    gotMock.mockReset();
-    gotPostMock.mockReset();
+    wagoRequestMock.mockReset();
   });
 
   afterEach(() => {
@@ -155,12 +153,10 @@ describe("compareSVwithWago", () => {
         ? "WeakAurasSaved = {}"
         : "PlaterDB = {}";
     });
-    gotPostMock
-      .mockRejectedValueOnce({
-        request: { requestUrl: { href: "https://data.wago.io/WeakAuras" } },
-        response: { statusCode: 503 },
-      })
+    wagoRequestMock
+      .mockResolvedValueOnce({ ok: false, message: "failed", statusCode: 503 })
       .mockResolvedValueOnce({
+        ok: true,
         body: [
           {
             _id: "plater-id",
@@ -196,7 +192,42 @@ describe("compareSVwithWago", () => {
       "plater-aura",
     ]);
     expect(writeAddonData).toHaveBeenCalledOnce();
-    expect(gotPostMock).toHaveBeenCalledTimes(2);
+    expect(wagoRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("stores the encoded data of an outdated aura", async () => {
+    const { compareSVwithWago } = await import("./compare-sv-with-wago");
+    const weakAurasConfig = makeAddon("WeakAuras", ["aura"]);
+    const auras = [makeCachedAura("aura", weakAurasConfig)] as any[];
+
+    readFileSync.mockReturnValue("WeakAurasSaved = {}");
+    wagoRequestMock
+      .mockResolvedValueOnce({
+        ok: true,
+        body: [{ _id: "wago-id", slug: "aura", version: 2 }],
+      })
+      .mockResolvedValueOnce({ ok: true, body: "encoded-data" });
+
+    await new Promise<void>((resolve) => {
+      void compareSVwithWago(
+        { wagoApiKey: "" } as any,
+        { account: "test-account" } as any,
+        { lastWagoUpdate: null } as any,
+        false,
+        [weakAurasConfig],
+        auras,
+        (fetching) => {
+          if (!fetching) resolve();
+        },
+        vi.fn(),
+      );
+    });
+
+    expect(wagoRequestMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ json: { ids: ["aura"] } }),
+    );
+    expect(auras[0].encoded).toBe("encoded-data");
   });
 
   test("keeps the current 404 behavior for the requested add-on", async () => {
@@ -215,9 +246,10 @@ describe("compareSVwithWago", () => {
     });
 
     readFileSync.mockReturnValue("WeakAurasSaved = {}");
-    gotPostMock.mockRejectedValueOnce({
-      request: { requestUrl: { href: "https://data.wago.io/WeakAuras" } },
-      response: { statusCode: 404 },
+    wagoRequestMock.mockResolvedValueOnce({
+      ok: false,
+      message: "not found",
+      statusCode: 404,
     });
 
     await compareSVwithWago(
@@ -252,7 +284,8 @@ describe("compareSVwithWago", () => {
 
     vi.spyOn(console, "error").mockImplementation(() => {});
     readFileSync.mockReturnValue("WeakAurasSaved = {}");
-    gotPostMock.mockResolvedValueOnce({
+    wagoRequestMock.mockResolvedValueOnce({
+      ok: true,
       body: { error: "upstream unavailable" },
     });
 
