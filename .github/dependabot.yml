@@ -15,6 +15,34 @@ updates:
     - dependency-name: luaparse
       versions:
       - "> 0.2.1, < 1"
+    # vite-plus requires exact versions of its core package (the `vite` alias)
+    # and Vitest, and Dependabot does not update the alias. Upgrade these
+    # together by hand, see AGENTS.md. Security updates are not affected.
+    - dependency-name: "vite-plus"
+      update-types:
+      - "version-update:semver-major"
+      - "version-update:semver-minor"
+      - "version-update:semver-patch"
+    - dependency-name: "vite"
+      update-types:
+      - "version-update:semver-major"
+      - "version-update:semver-minor"
+      - "version-update:semver-patch"
+    - dependency-name: "@voidzero-dev/*"
+      update-types:
+      - "version-update:semver-major"
+      - "version-update:semver-minor"
+      - "version-update:semver-patch"
+    - dependency-name: "vitest"
+      update-types:
+      - "version-update:semver-major"
+      - "version-update:semver-minor"
+      - "version-update:semver-patch"
+    - dependency-name: "@vitest/*"
+      update-types:
+      - "version-update:semver-major"
+      - "version-update:semver-minor"
+      - "version-update:semver-patch"
     groups:
       unocss:
         patterns:
