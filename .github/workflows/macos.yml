@@ -44,12 +44,14 @@ jobs:
         run: pnpm run build
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          VITE_KLIPY_API_KEY: ${{ secrets.KLIPY_API_KEY }}
 
       - name: Build
         if: github.ref != 'refs/heads/main'
         run: pnpm run build --publish=never
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          VITE_KLIPY_API_KEY: ${{ secrets.KLIPY_API_KEY }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         name: Upload DMG

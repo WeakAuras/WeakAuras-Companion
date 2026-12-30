@@ -19,7 +19,7 @@ export interface GifSettings {
 
 export type GifSource =
   | { kind: "local"; path: string }
-  | { kind: "tenor"; tenorID: string; buffer: Buffer };
+  | { kind: "klipy"; slug: string; buffer: Buffer };
 
 export interface GifState {
   meta: GifMeta;
@@ -83,11 +83,11 @@ export const useStopMotionStore = defineStore(
       gif.value.source = { kind: "local", path };
     }
 
-    function selectTenorSource(tenorID: string, buffer: Buffer) {
-      gif.value.source = { kind: "tenor", tenorID, buffer };
+    function selectKlipySource(slug: string, buffer: Buffer) {
+      gif.value.source = { kind: "klipy", slug, buffer };
     }
 
-    return { gif, result, step, selectLocalSource, selectTenorSource };
+    return { gif, result, step, selectLocalSource, selectKlipySource };
   },
   {
     persistedState: {

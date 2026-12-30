@@ -39,10 +39,10 @@ const weakauras_string = computed(() => {
   SMtemplate.d.backgroundTexture = stopMotionInput.value;
   SMtemplate.d.uid = generateUniqueID();
 
-  if (gif.value.source.kind === "tenor") {
-    SMtemplate.d.tenorID = gif.value.source.tenorID;
+  if (gif.value.source.kind === "klipy") {
+    SMtemplate.d.klipySlug = gif.value.source.slug;
   } else {
-    delete SMtemplate.d.tenorID;
+    delete SMtemplate.d.klipySlug;
   }
   const serialized = serialize(SMtemplate);
   const compressed = deflate(serialized);

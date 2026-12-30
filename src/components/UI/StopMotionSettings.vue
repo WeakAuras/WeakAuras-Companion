@@ -30,7 +30,7 @@ const { gif, result } = storeToRefs(stopMotionStore);
 onMounted(() => {
   gif.value.settings.wowVersion = config.wowpath.version;
 
-  if (gif.value.source.kind === "tenor") {
+  if (gif.value.source.kind === "klipy") {
     gif.value.settings.coalesce = true;
   }
 
@@ -141,7 +141,7 @@ async function generate() {
           "WeakAurasCompanion",
           "animations",
         ),
-        source.kind === "tenor" ? source.buffer : undefined,
+        source.kind === "klipy" ? source.buffer : undefined,
       );
       result.value.computing = false;
       result.value.destination = destFile;
@@ -263,7 +263,7 @@ async function generate() {
     </div>
 
     <div
-      v-if="gif.source.kind === 'tenor'"
+      v-if="gif.source.kind === 'klipy'"
       class="setting-destination-dropdown"
     >
       <Dropdown

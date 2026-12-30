@@ -5,6 +5,7 @@ import path from "node:path";
 import { storeToRefs } from "pinia";
 
 import gif2tga from "@/libs/gif2tga";
+import { isKlipyAvailable } from "@/libs/klipy";
 
 import { useStopMotionStore } from "../../stores/stopmotion";
 
@@ -16,16 +17,13 @@ const emit = defineEmits<{
   (e: "next"): void;
 }>();
 
-const TENOR_API_KEY = "NL8TDPRU0T4Y";
-
 const stopMotionStore = useStopMotionStore();
 const { gif } = storeToRefs(stopMotionStore);
 
-async function setTenor(url: string, title: string, tenorID: string) {
-  console.log(url);
-
+async function setKlipy(url: string, title: string, slug: string) {
   try {
-    title = title.replace(" GIF", "");
+    // The name becomes part of the texture's file name.
+    const name = title.replace(/[^\p{L}\p{M}\p{N} _-]/gu, "").trim();
     const res = await fetch(url);
     const imageBuffer = await res.arrayBuffer();
     const buffer = Buffer.from(imageBuffer);
@@ -33,8 +31,8 @@ async function setTenor(url: string, title: string, tenorID: string) {
     gif.value.meta.width = meta.width;
     gif.value.meta.height = meta.pageHeight;
     gif.value.meta.frames = meta.pages;
-    gif.value.meta.name = title;
-    stopMotionStore.selectTenorSource(tenorID, buffer);
+    gif.value.meta.name = name || slug;
+    stopMotionStore.selectKlipySource(slug, buffer);
     emit("next");
   } catch (e) {
     console.log(JSON.stringify(e));
@@ -83,14 +81,14 @@ async function update(filepath: string) {
           }}
         </UIButton>
       </FileSelect>
-      <div class="relative inline-block text-center">
+      <div
+        v-if="isKlipyAvailable"
+        class="relative inline-block text-center"
+      >
         <i>{{ $t("stopmotion.select.or" /* or */) }}</i>
-        <DiscordPicker
-          :api-key="TENOR_API_KEY"
-          @gif="setTenor"
-        >
+        <DiscordPicker @gif="setKlipy">
           <UIButton class="btn-ok">
-            {{ $t("stopmotion.select.tenor" /* Choose one from Tenor */) }}
+            {{ $t("stopmotion.select.klipy" /* Choose one from KLIPY */) }}
           </UIButton>
         </DiscordPicker>
       </div>

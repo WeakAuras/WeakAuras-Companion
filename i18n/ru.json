@@ -165,9 +165,9 @@
   "app.wowpath.version": "Версия",
   "app.wowversion.account": "Аккаунт",
   "app.wowversion.version": "Версия",
-  "gifpicker.searchtenor": "Поиск на Теноре",
+  "gifpicker.searchklipy": "Поиск на KLIPY",
   "stopmotion.select.computer": "Выберите файл на своем компьютере",
   "stopmotion.select.dropagif": "Перетащите сюда файл GIF",
-  "stopmotion.select.or": "или",
-  "stopmotion.select.tenor": "Выберите файл из Тенора"
+  "stopmotion.select.klipy": "Выберите файл из KLIPY",
+  "stopmotion.select.or": "или"
 }

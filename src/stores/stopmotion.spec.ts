@@ -8,14 +8,14 @@ describe("stop motion GIF source", () => {
     setActivePinia(createPinia());
   });
 
-  test("switches between local and Tenor sources without retaining old data", () => {
+  test("switches between local and Klipy sources without retaining old data", () => {
     const store = useStopMotionStore();
     const buffer = Buffer.from("gif data");
 
-    store.selectTenorSource("tenor-123", buffer);
+    store.selectKlipySource("klipy-123", buffer);
     expect(store.gif.source).toEqual({
-      kind: "tenor",
-      tenorID: "tenor-123",
+      kind: "klipy",
+      slug: "klipy-123",
       buffer,
     });
 
