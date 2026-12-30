@@ -1,0 +1,26 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 2a381b46ea1ae133c490063738c303d74031b0a4..ef646ce9e29a3407c9ff8b86eba8e33400dc4702 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -502,7 +502,7 @@ function rewriteStaticImports(code, program, externalModules) {
+ 	const rewrites = [];
+ 	for (const node of program.body) {
+ 		if (node.type === "ExpressionStatement" && node.directive && rewrites.length === 0) continue;
+-		if (node.type !== "ImportDeclaration") break;
++		if (node.type !== "ImportDeclaration") continue;
+ 		if (externalModules.has(node.source.value)) rewrites.push({
+ 			start: node.start,
+ 			end: node.end,
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 13fcf6d3a6cb867d779abbb30289abf673d58320..7579206bd8e5f718e69eb91df070647c4d45e37f 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -474,7 +474,7 @@ function rewriteStaticImports(code, program, externalModules) {
+ 	const rewrites = [];
+ 	for (const node of program.body) {
+ 		if (node.type === "ExpressionStatement" && node.directive && rewrites.length === 0) continue;
+-		if (node.type !== "ImportDeclaration") break;
++		if (node.type !== "ImportDeclaration") continue;
+ 		if (externalModules.has(node.source.value)) rewrites.push({
+ 			start: node.start,
+ 			end: node.end,
