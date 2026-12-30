@@ -83,6 +83,27 @@ function toggleReport() {
 }
 
 // Computed properties
+const versionSelected = computed((): Version | undefined => {
+  if (!config.wowpath.version || !config.wowpath.versions) {
+    return undefined;
+  }
+  const selectedVersion = config.wowpath.versions.find(
+    (version) => version.name === config.wowpath.version,
+  );
+  return selectedVersion || undefined;
+});
+
+const accountSelected = computed((): Account | null => {
+  const version = versionSelected.value;
+  if (typeof version === "object" && version.accounts) {
+    return (
+      version.accounts.find((account) => account.name === version.account) ||
+      null
+    );
+  }
+  return null;
+});
+
 function getIsAddonInstalled(addon: string) {
   return isAddonInstalled(
     config,
@@ -117,39 +138,6 @@ const addonsInstalled = computed(() =>
   allAddonConfigs.value.filter((addonConfig) => addonConfig.isInstalled),
 );
 
-const addonSelectedConfig = computed((): AddonConfig | null => {
-  if (!addonSelected.value) return null;
-  return (
-    allAddonConfigs.value.find(
-      (addonConfig) =>
-        addonConfig.addonName.toLowerCase() ===
-        addonSelected.value.toLowerCase(),
-    ) || null
-  );
-});
-
-const versionSelected = computed((): Version | undefined => {
-  if (!config.wowpath.version || !config.wowpath.versions) {
-    return undefined;
-  }
-  const selectedVersion = config.wowpath.versions.find(
-    (version) => version.name === config.wowpath.version,
-  );
-  return selectedVersion || undefined;
-});
-
-const accountSelected = computed((): Account | null => {
-  const version = versionSelected.value;
-  if (typeof version === "object" && version.accounts) {
-    return (
-      version.accounts.find((account) => account.name === version.account) ||
-      null
-    );
-  }
-  return null;
-});
-
-// Runs immediately, so it must stay below versionSelected and accountSelected
 watch(
   addonsInstalled,
   (installedAddons) => {
@@ -160,6 +148,17 @@ watch(
   },
   { immediate: true },
 );
+
+const addonSelectedConfig = computed((): AddonConfig | null => {
+  if (!addonSelected.value) return null;
+  return (
+    allAddonConfigs.value.find(
+      (addonConfig) =>
+        addonConfig.addonName.toLowerCase() ===
+        addonSelected.value.toLowerCase(),
+    ) || null
+  );
+});
 
 const auras = computed((): AuraType[] => {
   return (
