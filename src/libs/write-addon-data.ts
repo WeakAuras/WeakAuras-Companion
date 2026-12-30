@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { buildAddonData } from "@/libs/addon-data";
 import { backup } from "@/libs/backup";
 import { grabVersionFromInstalledAddons } from "@/libs/grab-wa-version";
-import sanitize from "@/libs/sanitize";
 import { matchFolderNameInsensitive } from "@/libs/utilities";
 import type { StashStore } from "@/stores/auras";
 import type { AddonConfig, AuraType, ConfigState } from "@/stores/config";
@@ -11,11 +11,10 @@ import type { AddonConfig, AuraType, ConfigState } from "@/stores/config";
 export function writeAddonData(
   config: ConfigState,
   addonsInstalled: AddonConfig[],
-  aurasWithData: any[],
+  aurasWithData: AuraType[],
   stash: StashStore,
 ) {
   console.log("writeAddonData");
-  const addonConfigs = addonsInstalled;
 
   if (config.wowpath.validated && config.wowpath.version !== "") {
     const addonPath = ["Interface", "AddOns", "WeakAurasCompanion"];
@@ -35,128 +34,14 @@ export function writeAddonData(
         throw new Error("errorCantCreateAddon");
       }
     }
-    // Make data.lua
-    let LuaOutput = "-- file generated automatically\n";
-    LuaOutput += "WeakAurasCompanionData = {\n";
-    let addonDepts = "";
-    const fields = [
-      "name",
-      "author",
-      "encoded",
-      "wagoVersion",
-      "wagoSemver",
-      "source",
-      // "logo" -- keep that for a future WeakAuras release
-    ];
-
-    addonConfigs.forEach((config: { addonName: string }, index: number) => {
-      addonDepts += `${config.addonName}`;
-
-      if (index < addonConfigs.length - 1) {
-        addonDepts += ", ";
-      }
-
-      let spacing = "";
-
-      LuaOutput += `  ${config.addonName} = {\n`;
-      spacing = "  ";
-
-      let LuaSlugs = `${spacing}  slugs = {\n`;
-
-      aurasWithData
-        .filter((aura: AuraType) => aura.auraType === config.addonName)
-        .forEach((aura: AuraType) => {
-          LuaSlugs += `${spacing}    ["${aura.slug.replace(
-            /"/g,
-            '\\"',
-          )}"] = {\n`;
-
-          fields.forEach((field) => {
-            if (aura[field]) {
-              LuaSlugs += `${spacing}      ${field} = [=[${aura[field]}]=],\n`;
-            }
-          });
-
-          if (
-            typeof aura.changelog !== "undefined" &&
-            typeof aura.changelog.text !== "undefined"
-          ) {
-            let sanitized;
-
-            if (aura.changelog.format === "bbcode") {
-              sanitized = sanitize.bbcode(aura.changelog.text);
-            } else if (aura.changelog.format === "markdown") {
-              sanitized = sanitize.markdown(aura.changelog.text);
-            }
-
-            LuaSlugs += `${spacing}      versionNote = [=[${sanitized}]=],\n`;
-          }
-
-          LuaSlugs += `${spacing}    },\n`;
-        });
-      LuaOutput += LuaSlugs;
-      LuaOutput += `${spacing}  },\n`;
-      LuaOutput += `${spacing}  stash = {\n`;
-
-      stash.auras
-        .filter((aura) => aura.auraType === config.addonName)
-        .forEach((aura) => {
-          LuaOutput += `${spacing}    ["${aura.slug.replace(
-            /"/g,
-            '\\"',
-          )}"] = {\n`;
-
-          fields.forEach((field) => {
-            if (aura[field]) {
-              LuaOutput += `${spacing}      ${field} = [=[${aura[field]}]=],\n`;
-            }
-          });
-
-          if (
-            typeof aura.changelog !== "undefined" &&
-            typeof aura.changelog.text !== "undefined"
-          ) {
-            let sanitized: string;
-
-            if (aura.changelog.format === "bbcode") {
-              sanitized = sanitize.bbcode(aura.changelog.text);
-            } else if (aura.changelog.format === "markdown") {
-              sanitized = sanitize.markdown(aura.changelog.text);
-            }
-
-            LuaOutput += `${spacing}      versionNote = [=[${sanitized}]=],\n`;
-          }
-
-          LuaOutput += `${spacing}      source = "${aura.source}",\n`;
-          LuaOutput += `${spacing}    },\n`;
-        });
-
-      LuaOutput += `${spacing}  },\n`;
-
-      if (config.addonName === "WeakAuras") {
-        LuaOutput += `${spacing}  stopmotionFiles = {\n`;
-        const stopmotionFilesPath = path.join(addonFolder, "animations");
-
-        if (fs.existsSync(stopmotionFilesPath)) {
-          const regex = /^(.*?)(?: GIF)?\.x\d+y\d+f\d+w\d+h\d+W\d+H\d+\.tga$/;
-
-          fs.readdirSync(stopmotionFilesPath)
-            .filter((v) => v?.match(regex))
-            .map((v) => ({
-              filename: v,
-              title: v.match(regex)[1],
-            }))
-            .forEach((file) => {
-              LuaOutput += `${spacing}    [ [=[${file.filename}]=] ] = [=[${file.title}]=],\n`;
-            });
-        }
-
-        LuaOutput += `${spacing}  },\n`;
-      }
-      LuaOutput += "  },\n";
-    });
-
-    LuaOutput += "}";
+    const addonNames = addonsInstalled.map(({ addonName }) => addonName);
+    const stopmotionPath = path.join(addonFolder, "animations");
+    const LuaOutput = buildAddonData(
+      addonNames,
+      aurasWithData,
+      stash.auras,
+      fs.existsSync(stopmotionPath) ? fs.readdirSync(stopmotionPath) : [],
+    );
 
     // Get Interface version from WeakAuras or Plater (whichever is installed)
     const tocVersion = grabVersionFromInstalledAddons(
@@ -175,7 +60,7 @@ export function writeAddonData(
 ## X-Category: Interface Enhancements
 ## DefaultState: Enabled
 ## LoadOnDemand: 0
-## OptionalDeps: ${addonDepts}
+## OptionalDeps: ${addonNames.join(", ")}
 
 data.lua
 init.lua`;
