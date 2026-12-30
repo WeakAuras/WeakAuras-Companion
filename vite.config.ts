@@ -40,7 +40,17 @@ export default defineConfig(({ command }) => {
     plugins: [
       UnoCSS(),
       VueDevTools(),
-      vue(),
+      vue({
+        template: {
+          compilerOptions: {
+            // Vue puts hoisted constants above the imports of a component.
+            // vite-plugin-electron-renderer 1.0.0 stops at the first statement
+            // that is not an import, which leaves imports from "electron" and
+            // Node in the bundle, and the production app cannot start.
+            hoistStatic: false,
+          },
+        },
+      }),
       electron([
         {
           // Main-Process entry file of the Electron App.
