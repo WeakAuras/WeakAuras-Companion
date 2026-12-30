@@ -16,6 +16,7 @@ declare module "*.vue" {
 interface ImportMetaEnv {
   readonly VITE_DEV_SERVER_URL: undefined | string;
   readonly VITE_APP_VERSION: string;
+  readonly VITE_KLIPY_API_KEY: undefined | string;
 }
 
 interface ImportMeta {

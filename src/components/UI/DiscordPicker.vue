@@ -9,11 +9,10 @@ const vClickOutside = clickOutside;
 
 defineProps<{
   value?: string | number | null;
-  apiKey?: string | null;
 }>();
 
 const emit = defineEmits<{
-  gif: [url: string, title: string, tenorID: string];
+  gif: [url: string, title: string, slug: string];
 }>();
 
 const opened = ref(false);
@@ -24,8 +23,8 @@ function close() {
   }
 }
 
-function send(url: string, title: string, tenorID: string) {
-  emit("gif", url, title, tenorID);
+function send(url: string, title: string, slug: string) {
+  emit("gif", url, title, slug);
 }
 
 function open() {
@@ -42,8 +41,7 @@ function open() {
       >
         <GifPicker
           v-if="opened"
-          :api-key="apiKey"
-          @send="({ url, title, tenorID }) => send(url, title, tenorID)"
+          @send="send"
         />
       </div>
       <div class="mt4">
@@ -65,7 +63,7 @@ function open() {
   overflow: hidden;
   position: absolute;
   left: -150px;
-  bottom: -150px;
+  bottom: -200px;
   transition-property:
     background-color, border-color, color, fill, stroke, opacity, box-shadow,
     transform;

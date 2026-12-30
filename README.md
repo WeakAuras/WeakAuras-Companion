@@ -93,6 +93,16 @@ pnpm run dev
 pnpm run build
 ```
 
+The GIF search in the StopMotion tab needs an API key from the
+[KLIPY Partner Panel](https://partner.klipy.com). Put it in `.env.local`:
+
+```bash
+VITE_KLIPY_API_KEY=your-key
+```
+
+Without a key the search button is hidden. CI reads the key from the
+`KLIPY_API_KEY` repository secret.
+
 ### Extract new translation strings to i18n/*.json files
 
 ```bash

@@ -8,7 +8,7 @@ import zlib from "node:zlib";
 
 const StopMotionTemplate = {
   d: {
-    tenorID: undefined,
+    klipySlug: undefined,
     xOffset: 0,
     yOffset: 0,
     foregroundColor: [1, 1, 1, 1],

@@ -1,48 +1,34 @@
 <script setup lang="ts">
-import { onMounted, ref, watch, type Directive } from "vue";
+import { onMounted, onUnmounted, ref, watch, type Directive } from "vue";
+
+import {
+  getCategories,
+  registerShare,
+  searchGifs,
+  type KlipyCategory,
+  type KlipyGif,
+} from "@/libs/klipy";
 
 import { useConfigStore } from "../../stores/config";
 
-interface TenorTag {
-  searchterm: string;
-  image: string;
-}
-
-interface TenorMedia {
-  tinygif: { url: string };
-  mediumgif: { url: string };
-}
-
-interface TenorResult {
-  id: string;
-  content_description: string;
-  media: TenorMedia[];
-}
-
-const props = defineProps<{
-  apiKey: string;
-}>();
-
 const emit = defineEmits<{
-  (
-    e: "send",
-    payload: {
-      url: string;
-      send: boolean;
-      type: string;
-      title: string;
-      tenorID: string;
-    },
-  ): void;
+  send: [url: string, title: string, slug: string];
 }>();
+
+const SEARCH_DELAY = 300;
 
 const config = useConfigStore();
 
-const locale = ref(config.lang);
 const search = ref("");
-const results = ref<TenorResult[]>([]);
-const tags = ref<TenorTag[]>([]);
-const next = ref<string | null>(null);
+const results = ref<KlipyGif[]>([]);
+const categories = ref<KlipyCategory[]>([]);
+
+let page = 0;
+let hasNext = false;
+let loading = false;
+// Changes with every search, so late responses to older ones are ignored.
+let searchId = 0;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
 // Custom scroll directive
 const vScroll: Directive<HTMLElement, () => void> = {
@@ -65,65 +51,58 @@ const vScroll: Directive<HTMLElement, () => void> = {
   },
 };
 
-watch(search, onSearch);
+watch(search, (query) => {
+  searchId++;
+  clearTimeout(searchTimer);
+  results.value = [];
+  page = 0;
+  hasNext = query.trim() !== "";
+  loading = false;
 
-function loadMore() {
-  const pos = next.value || "1";
-  get(`search?q=${search.value}&limit=32&pos=${pos}`, "results", true);
+  if (hasNext) {
+    searchTimer = setTimeout(loadMore, SEARCH_DELAY);
+  }
+});
+
+async function loadMore() {
+  if (loading || !hasNext) return;
+
+  const id = searchId;
+  loading = true;
+
+  try {
+    const next = await searchGifs(search.value.trim(), page + 1, config.lang);
+
+    if (id !== searchId) return;
+
+    results.value.push(...next.data);
+    page++;
+    hasNext = next.has_next;
+  } catch (error) {
+    console.error(error);
+  } finally {
+    if (id === searchId) {
+      loading = false;
+    }
+  }
 }
 
-function onSearch(key: string) {
-  get(`search?q=${key}&limit=32`, "results");
-}
-
-function renderHugeGif({ mediumgif }: TenorMedia) {
-  return mediumgif.url;
-}
-
-function get(query: string, key: "results" | "tags", additive?: boolean) {
-  fetch(`https://g.tenor.com/v1/${query}&key=${props.apiKey}`)
-    .then((res) => res.json())
-    .then((data) => {
-      if (key === "results") {
-        if (additive) {
-          data.results.forEach((element: TenorResult) => {
-            results.value.push(element);
-          });
-        } else {
-          results.value = data.results;
-        }
-      } else if (key === "tags") {
-        tags.value = data.tags;
-      }
-      next.value = data.next;
-    });
-}
-
-function send(result: TenorResult) {
-  const gif = result.media[0];
-  const title = result.content_description;
-  const id = result.id;
-
-  fetch(
-    `https://g.tenor.com/v1/registershare?key=${props.apiKey}&locale=${locale.value}&id=${id}`,
-  );
-
-  emit("send", {
-    url: renderHugeGif(gif),
-    send: true,
-    type: "gif",
-    title,
-    tenorID: id,
-  });
+function send(gif: KlipyGif) {
+  registerShare(gif.slug, search.value.trim()).catch(console.error);
+  emit("send", gif.file.md.gif.url, gif.title, gif.slug);
   search.value = "";
 }
 
-onMounted(() => {
-  fetch(
-    `https://g.tenor.com/v1/categories?key=${props.apiKey}&locale=${locale.value}`,
-  )
-    .then((res) => res.json())
-    .then(({ tags: fetchedTags }) => (tags.value = fetchedTags));
+onMounted(async () => {
+  try {
+    categories.value = await getCategories(config.lang);
+  } catch (error) {
+    console.error(error);
+  }
+});
+
+onUnmounted(() => {
+  clearTimeout(searchTimer);
 });
 </script>
 
@@ -139,7 +118,7 @@ onMounted(() => {
         <div>
           <input
             v-model="search"
-            :placeholder="$t('gifpicker.searchtenor' /* Search Tenor */)"
+            :placeholder="$t('gifpicker.searchklipy' /* Search KLIPY */)"
           />
           <span class="i-mdi-search text-2xl color-white" />
         </div>
@@ -149,31 +128,31 @@ onMounted(() => {
       <div>
         <div>
           <div
-            v-if="search !== '' && results && results.length"
+            v-if="search !== '' && results.length"
             v-scroll="loadMore"
             class="grid"
           >
             <div
-              v-for="(result, r) in results"
-              :key="r"
+              v-for="gif in results"
+              :key="gif.slug"
               class="grid_images"
-              :style="`background-image: url(${result.media[0].tinygif.url})`"
-              @click="send(result)"
+              :style="`background-image: url(${gif.file.sm.gif.url})`"
+              @click="send(gif)"
             />
           </div>
           <div
-            v-else-if="tags && tags.length"
+            v-else-if="categories.length"
             class="grid"
           >
             <div
-              v-for="(tag, t) in tags"
-              :key="t"
+              v-for="category in categories"
+              :key="category.query"
               class="grid_images"
-              :style="`background-image: url(${tag.image})`"
-              @click="search = tag.searchterm"
+              :style="`background-image: url(${category.preview_url})`"
+              @click="search = category.query"
             >
               <div class="searchterm" />
-              {{ tag.searchterm }}
+              {{ category.category }}
             </div>
           </div>
         </div>
