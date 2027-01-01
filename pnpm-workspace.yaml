@@ -17,8 +17,8 @@ catalog:
   '@types/luaparse': 0.2.1
   '@types/luxon': 3.7.6
   '@types/node': 26.6.12
-  '@unocss/preset-icons': 66.14.0
-  '@unocss/preset-web-fonts': 66.14.0
+  '@unocss/preset-icons': 66.15.0
+  '@unocss/preset-web-fonts': 66.15.0
   '@vitejs/plugin-vue': 6.1.2
   '@vitest/ui': 5.1.2
   archiver: 8.0.0
@@ -41,7 +41,7 @@ catalog:
   sharp: 0.35.6
   tga: 1.0.7
   typescript: 6.0.3
-  unocss: 66.14.0
+  unocss: 66.15.0
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   vite-plugin-electron: 1.2.0
   vite-plugin-electron-renderer: 1.0.0
